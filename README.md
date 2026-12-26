@@ -15,7 +15,7 @@ KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 - Extracts dialogue, narration, choices, character names, and selected UI strings into a searchable translation table.
 - Preserves source paths, stable entry identifiers, speaker context, placeholders, markup, and engine-specific serialization.
 - Translates in batches with nearby dialogue context, glossary/style notes, and local SQLite translation memory.
-- Supports the official DeepL API and optional offline Argos Translate. KotoBridge does not bundle, launch, or connect to a local model server.
+- Supports the official DeepL API and your own GGUF models, run in-process with llama-cpp-python (`pip install llama-cpp-python`). Includes a line test and benchmark under **Local model / Test**.
 - Saves projects locally and exports a separate translated copy for testing.
 - Builds installable ZIP patches from only the changed script/data files. Unchanged images, music, voice, movies, and other game assets are not staged or packaged.
 - Verifies original-game hashes before applying a patch, creates backups, rejects unsafe paths and executable payloads, and attempts rollback if installation fails.
@@ -132,15 +132,9 @@ The format research index includes module names, source paths and upstream links
 
 KotoBridge supports the official DeepL API. API keys are stored through the operating system credential store when available; Developer-key usage is checked before requests and capped to avoid unexpected paid usage.
 
-### Argos Translate
+### Local GGUF model
 
-Argos is an optional offline translation provider:
-
-```powershell
-pip install -e ".[local-argos]"
-```
-
-Install a suitable language pair using Argos Translate. Quality and language coverage depend on the selected model.
+`pip install llama-cpp-python`, pick **Local GGUF**, then choose your file under **Local model / Test**. Benchmark files are one `Japanese<TAB>English` pair per line.
 
 ### DeepL API free allowance
 

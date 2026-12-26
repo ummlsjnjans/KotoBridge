@@ -24,7 +24,8 @@ from kotobridge.engines.archive_inspector import load_source_inventory
 from kotobridge.archive_core import inspect_archive as inspect_native_archive
 from kotobridge.archive_core import extract_selected as extract_native_entries
 from kotobridge.patch_installer import apply_game_patch_zip as apply_installable_patch
-from kotobridge.providers import ArgosTranslator, DeepLTranslator
+from kotobridge.providers import DeepLTranslator
+from kotobridge.local_ui import LocalModelDialog, make_translator
 from kotobridge.translation import TranslationService
 
 APP_DIR = Path.home() / ".kotobridge"
@@ -350,7 +351,7 @@ class MainWindow(QMainWindow):
 
         self.provider = QComboBox()
         self.provider.addItem("DeepL API", "deepl")
-        self.provider.addItem("Argos · offline", "argos")
+        self.provider.addItem("Local GGUF", "local")
         self.provider.setMinimumWidth(125)
         self.provider.setMaximumWidth(155)
 
@@ -377,6 +378,15 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.provider)
         controls.addWidget(self.api_key, 1)
         controls.addWidget(self.save_key_button)
+        model_button = QPushButton("Local model / Test")
+        model_button.setObjectName("toolbarButton")
+        model_button.clicked.connect(lambda: LocalModelDialog(self).exec())
+        controls.addWidget(model_button)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setObjectName("toolbarButton")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(lambda: self._worker and self._worker.service.cancel.set())
+        controls.addWidget(self.stop_button)
 
         self.translate_button = QPushButton("▶  Translate")
         self.translate_button.setObjectName("primaryButton")
@@ -1384,7 +1394,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(provider_label)
         provider_combo = QComboBox()
         provider_combo.addItem("DeepL API", "deepl")
-        provider_combo.addItem("Argos · offline", "argos")
+        provider_combo.addItem("Local GGUF", "local")
         self._set_combo_data(provider_combo, self.provider.currentData())
         layout.addWidget(provider_combo)
 
@@ -1518,7 +1528,7 @@ class MainWindow(QMainWindow):
         self.provider.setToolTip(
             "DeepL API; usage is checked before Developer-key requests."
             if use_deepl else
-            "Argos runs offline after you install its package and a compatible language pair."
+            "Runs your GGUF model on this PC."
         )
 
     def choose_folder(self):
@@ -2093,8 +2103,8 @@ class MainWindow(QMainWindow):
                 except Exception:
                     key = ""
             return DeepLTranslator(key)
-        if kind == "argos":
-            return ArgosTranslator()
+        if kind == "local":
+            return make_translator()
         raise ValueError("Choose a supported translation provider.")
 
     def translate_missing(self):
@@ -2131,6 +2141,7 @@ class MainWindow(QMainWindow):
         worker.signals.finished.connect(self._translation_finished)
         worker.signals.failed.connect(self._translation_failed)
         self._worker = worker
+        self.stop_button.setEnabled(True)
         self.thread_pool.start(worker)
 
     def _translation_progress(self, done: int, total: int):
@@ -2139,6 +2150,7 @@ class MainWindow(QMainWindow):
 
     def _translation_finished(self, result):
         self.translate_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
         self._refresh_table()
         self.save_project()
         self._worker = None
@@ -2148,6 +2160,7 @@ class MainWindow(QMainWindow):
 
     def _translation_failed(self, message: str):
         self.translate_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
         self._refresh_table()
         self._save_project_quietly()
         self._worker = None
