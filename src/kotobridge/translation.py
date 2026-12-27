@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
 from kotobridge.placeholders import protect_placeholders
@@ -18,6 +20,8 @@ class TranslationService:
         self.memory = memory
         self.glossary = dict(glossary or {})
         self.style_notes = style_notes
+        self.cancel = threading.Event()
+        self.cache_id = getattr(translator, "cache_id", "")
 
     @staticmethod
     def _context_window(entries: list[TranslationEntry], index: int) -> str:
@@ -46,7 +50,7 @@ class TranslationService:
         for index, entry in enumerate(entries):
             if entry.target.strip() or not entry.source.strip():
                 continue
-            memory_context = entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items()))
+            memory_context = entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items())) + self.cache_id
             cached = self.memory.get(entry.source, source_language, target_language, memory_context) if self.memory else None
             if cached:
                 entry.target = cached
@@ -58,27 +62,36 @@ class TranslationService:
         translated_count = 0
         batch_size = max(1, min(32, int(getattr(self.translator, "max_batch_size", 12))))
         for start in range(0, len(pending), batch_size):
+            if self.cancel.is_set():
+                break
             batch_with_indices = pending[start:start + batch_size]
             batch = [item[1] for item in batch_with_indices]
             masked = [protect_placeholders(entry.source) for entry in batch]
             texts = [item.text for item in masked]
             contexts = [self._context_window(entries, index) for index, _entry in batch_with_indices]
-            contextual = getattr(self.translator, "translate_with_context", None)
-            if callable(contextual):
-                results = contextual(
-                    texts, contexts, source_language, target_language,
-                    glossary=self.glossary, style_notes=self.style_notes,
-                )
-            else:
-                results = self.translator.translate(texts, source_language, target_language)
-            if len(results) != len(batch):
-                raise RuntimeError("The translator returned a mismatched batch length.")
-            restored = [mask.restore(result) for mask, result in zip(masked, results)]
+            try:
+                contextual = getattr(self.translator, "translate_with_context", None)
+                if callable(contextual):
+                    results = contextual(
+                        texts, contexts, source_language, target_language,
+                        glossary=self.glossary, style_notes=self.style_notes,
+                    )
+                else:
+                    results = self.translator.translate(texts, source_language, target_language)
+                if len(results) != len(batch):
+                    raise RuntimeError("The translator returned a mismatched batch length.")
+                restored = [mask.restore(result) for mask, result in zip(masked, results)]
+            except ValueError:
+                if not getattr(self.translator, "skip_bad_lines", False):
+                    raise
+                for entry in batch:  # one bad line must not stop a whole local run
+                    entry.status = "failed"
+                continue
             for entry, target in zip(batch, restored):
                 entry.target = target
                 entry.status = "translated" if entry.target.strip() else "untranslated"
                 if self.memory and entry.target.strip():
-                    memory_context = entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items()))
+                    memory_context = entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items())) + self.cache_id
                     self.memory.put(entry.source, entry.target, source_language, target_language, memory_context)
                 translated_count += 1
                 if progress:

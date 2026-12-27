@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path, PurePosixPath
@@ -24,11 +25,32 @@ from kotobridge.engines.archive_inspector import load_source_inventory
 from kotobridge.archive_core import inspect_archive as inspect_native_archive
 from kotobridge.archive_core import extract_selected as extract_native_entries
 from kotobridge.patch_installer import apply_game_patch_zip as apply_installable_patch
-from kotobridge.providers import ArgosTranslator, DeepLTranslator
+from kotobridge.providers import DeepLTranslator
+from kotobridge.local_ui import LocalModelDialog, make_translator
 from kotobridge.translation import TranslationService
 
 APP_DIR = Path.home() / ".kotobridge"
 PROJECT_DIR = Path.home() / "Documents" / "KotoBridge Projects"
+
+
+def project_summary(path: Path) -> list:
+    """Name, engine, languages and counts, cached until the project file changes."""
+    cache = path.with_suffix(".summary")
+    stamp = [path.stat().st_mtime_ns, path.stat().st_size]
+    try:
+        saved_stamp, summary = json.loads(cache.read_text(encoding="utf-8"))
+        if saved_stamp == stamp:
+            return summary
+    except (OSError, ValueError):
+        pass
+    project = Project.load(path)
+    summary = [project.project_name, project.engine_name, project.source_language, project.target_language,
+               sum(not e.target.strip() for e in project.entries), len(project.entries), str(project.game_folder)]
+    try:
+        cache.write_text(json.dumps([stamp, summary]), encoding="utf-8")
+    except OSError:
+        pass
+    return summary
 
 
 class WorkerSignals(QObject):
@@ -350,7 +372,7 @@ class MainWindow(QMainWindow):
 
         self.provider = QComboBox()
         self.provider.addItem("DeepL API", "deepl")
-        self.provider.addItem("Argos · offline", "argos")
+        self.provider.addItem("Local GGUF", "local")
         self.provider.setMinimumWidth(125)
         self.provider.setMaximumWidth(155)
 
@@ -377,6 +399,15 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.provider)
         controls.addWidget(self.api_key, 1)
         controls.addWidget(self.save_key_button)
+        model_button = QPushButton("Local model / Test")
+        model_button.setObjectName("toolbarButton")
+        model_button.clicked.connect(lambda: LocalModelDialog(self).exec())
+        controls.addWidget(model_button)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setObjectName("toolbarButton")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(lambda: self._worker and self._worker.service.cancel.set())
+        controls.addWidget(self.stop_button)
 
         self.translate_button = QPushButton("▶  Translate")
         self.translate_button.setObjectName("primaryButton")
@@ -557,6 +588,8 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(False)
         self.table.itemChanged.connect(self._table_edited)
+        self._rows: list[int] = []
+        self.table.verticalScrollBar().valueChanged.connect(self._fill_visible)
         text_layout.addWidget(self.table, 1)
 
         editor.addWidget(text_panel)
@@ -1297,14 +1330,11 @@ class MainWindow(QMainWindow):
 
         for path in paths:
             try:
-                saved = Project.load(path)
-                pending = sum(not entry.target.strip() for entry in saved.entries)
-                total = len(saved.entries)
-                title = saved.project_name or path.stem
+                name, engine, _, _, pending, total, folder = project_summary(path)
                 item = QListWidgetItem(
-                    f"{title}    ·    {pending:,} pending of {total:,}    ·    {saved.engine_name}"
+                    f"{name or path.stem}    ·    {pending:,} pending of {total:,}    ·    {engine}"
                 )
-                item.setToolTip(str(saved.game_folder))
+                item.setToolTip(folder)
                 item.setData(Qt.ItemDataRole.UserRole, str(path))
                 queue_list.addItem(item)
                 pending_by_path[str(path)] = pending
@@ -1384,7 +1414,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(provider_label)
         provider_combo = QComboBox()
         provider_combo.addItem("DeepL API", "deepl")
-        provider_combo.addItem("Argos · offline", "argos")
+        provider_combo.addItem("Local GGUF", "local")
         self._set_combo_data(provider_combo, self.provider.currentData())
         layout.addWidget(provider_combo)
 
@@ -1474,14 +1504,8 @@ class MainWindow(QMainWindow):
         self.recent_projects.clear()
         for path in paths:
             try:
-                saved = Project.load(path)
-                name = saved.project_name
-                pending = sum(not entry.target.strip() for entry in saved.entries)
-                detail = (
-                    f"{saved.engine_name}  ·  {saved.source_language} → {saved.target_language}  ·  "
-                    f"{pending:,} pending / {len(saved.entries):,} strings"
-                )
-                tooltip = str(saved.game_folder)
+                name, engine, src, dst, pending, total, tooltip = project_summary(path)
+                detail = f"{engine}  ·  {src} → {dst}  ·  {pending:,} pending / {total:,} strings"
             except Exception as exc:
                 name = path.stem.replace(".kotobridge", "")
                 detail = "Project could not be read"
@@ -1518,7 +1542,7 @@ class MainWindow(QMainWindow):
         self.provider.setToolTip(
             "DeepL API; usage is checked before Developer-key requests."
             if use_deepl else
-            "Argos runs offline after you install its package and a compatible language pair."
+            "Runs your GGUF model on this PC."
         )
 
     def choose_folder(self):
@@ -1781,48 +1805,6 @@ class MainWindow(QMainWindow):
         ])
 
         self._refresh_file_tree()
-        self.table.blockSignals(True)
-        self.table.setRowCount(len(entries))
-        for row, entry in enumerate(entries):
-            status = "pending" if not entry.target.strip() else (
-                "edited" if getattr(entry, "status", "") == "edited" else "translated"
-            )
-            speaker = ""
-            marker = "Speaker: "
-            if marker in entry.context:
-                speaker = entry.context.split(marker, 1)[1].split(" · ", 1)[0]
-
-            number_item = QTableWidgetItem(str(row + 1))
-            number_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            number_item.setFlags(number_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-
-            status_item = QTableWidgetItem(status)
-            status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            if status == "translated":
-                status_item.setForeground(QColor("#16724f"))
-                status_item.setBackground(QColor("#eaf8f1"))
-            elif status == "edited":
-                status_item.setForeground(QColor("#855b16"))
-                status_item.setBackground(QColor("#fff6e5"))
-            else:
-                status_item.setForeground(QColor("#6f7885"))
-
-            speaker_item = QTableWidgetItem(speaker)
-            speaker_item.setFlags(speaker_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-
-            source = QTableWidgetItem(entry.source)
-            source.setToolTip(f"File: {entry.file}" + (f"\n{entry.context}" if entry.context else ""))
-            source.setFlags(source.flags() & ~Qt.ItemFlag.ItemIsEditable)
-
-            target = QTableWidgetItem(entry.target)
-            target.setToolTip("Double-click to edit. Changes are saved automatically.")
-            self.table.setItem(row, 0, number_item)
-            self.table.setItem(row, 1, status_item)
-            self.table.setItem(row, 2, speaker_item)
-            self.table.setItem(row, 3, source)
-            self.table.setItem(row, 4, target)
-        self.table.blockSignals(False)
-
         counts = {
             "all": len(entries),
             "pending": pending,
@@ -1937,22 +1919,61 @@ class MainWindow(QMainWindow):
         if not self.project:
             return
         query = self.filter_edit.text().strip().casefold()
-        for row, entry in enumerate(self.project.entries):
-            entry_status = "pending" if not entry.target.strip() else (
-                "edited" if getattr(entry, "status", "") == "edited" else "translated"
-            )
-            matches_query = not query or query in " ".join(
-                (entry.source, entry.target, entry.file, entry.context)
-            ).casefold()
-            matches_status = self._status_filter == "all" or entry_status == self._status_filter
-            matches_file = True
-            if self._file_filter:
-                kind, value = self._file_filter
-                if kind == "file":
-                    matches_file = entry.file == value
-                elif kind == "folder":
-                    matches_file = entry.file == value or entry.file.startswith(value.rstrip("/") + "/")
-            self.table.setRowHidden(row, not (matches_query and matches_status and matches_file))
+        rows = []
+        kind, value = self._file_filter or (None, "")
+        for index, entry in enumerate(self.project.entries):
+            if self._status_filter != "all":
+                status = "pending" if not entry.target.strip() else (
+                    entry.status if entry.status in ("edited", "failed") else "translated")
+                if status != self._status_filter and not (self._status_filter == "pending" and status == "failed"):
+                    continue
+            if kind == "file" and entry.file != value:
+                continue
+            if kind == "folder" and not (entry.file == value or entry.file.startswith(value.rstrip("/") + "/")):
+                continue
+            if query and query not in " ".join((entry.source, entry.target, entry.file, entry.context)).casefold():
+                continue
+            rows.append(index)
+        self._rows = rows
+        self.table.blockSignals(True)
+        self.table.clearContents()
+        self.table.setRowCount(len(rows))
+        self.table.blockSignals(False)
+        self._fill_visible()
+
+    def _fill_visible(self, *_args):
+        if not self.project or not self.table.rowCount():
+            return
+        first = max(self.table.rowAt(0), 0)
+        count = self.table.viewport().height() // 62 + 30
+        self.table.blockSignals(True)
+        for row in range(max(first - 10, 0), min(first + count, len(self._rows))):
+            if self.table.item(row, 0) is None:
+                self._fill_row(row)
+        self.table.blockSignals(False)
+
+    def _fill_row(self, row: int):
+        index = self._rows[row]
+        entry = self.project.entries[index]
+        status = "pending" if not entry.target.strip() else (
+            "edited" if entry.status == "edited" else "translated")
+        if entry.status == "failed" and not entry.target.strip():
+            status = "failed"
+        marker = "Speaker: "
+        speaker = entry.context.split(marker, 1)[1].split(" · ", 1)[0] if marker in entry.context else ""
+        values = (str(index + 1), status, speaker, entry.source, entry.target)
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            if column < 4:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, column, item)
+        self.table.item(row, 0).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        colors = {"translated": ("#16724f", "#eaf8f1"), "edited": ("#855b16", "#fff6e5")}
+        if status in colors:
+            self.table.item(row, 1).setForeground(QColor(colors[status][0]))
+            self.table.item(row, 1).setBackground(QColor(colors[status][1]))
+        self.table.item(row, 3).setToolTip(f"File: {entry.file}" + (f"\n{entry.context}" if entry.context else ""))
+        self.table.item(row, 4).setToolTip("Double-click to edit. Changes are saved automatically.")
 
     def go_to_line(self):
         if not self.project or not self.project.entries:
@@ -1966,10 +1987,10 @@ class MainWindow(QMainWindow):
         self._set_status_filter("all")
         self.filter_edit.clear()
         self.file_tree.setCurrentItem(self.file_tree.topLevelItem(0))
+        self._apply_filter()
         row = line - 1
-        self.table.scrollToItem(
-            self.table.item(row, 0), QAbstractItemView.ScrollHint.PositionAtCenter
-        )
+        self.table.scrollTo(self.table.model().index(row, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
+        self._fill_visible()
         self.table.setCurrentCell(row, 4)
 
     def find_replace(self):
@@ -1999,7 +2020,7 @@ class MainWindow(QMainWindow):
         if not self.project or item.column() != 4:
             return
         row = item.row()
-        entry = self.project.entries[row]
+        entry = self.project.entries[self._rows[row]]
         entry.target = item.text()
         entry.status = "edited" if entry.target.strip() else "untranslated"
         self._refresh_table()
@@ -2093,8 +2114,8 @@ class MainWindow(QMainWindow):
                 except Exception:
                     key = ""
             return DeepLTranslator(key)
-        if kind == "argos":
-            return ArgosTranslator()
+        if kind == "local":
+            return make_translator()
         raise ValueError("Choose a supported translation provider.")
 
     def translate_missing(self):
@@ -2131,6 +2152,7 @@ class MainWindow(QMainWindow):
         worker.signals.finished.connect(self._translation_finished)
         worker.signals.failed.connect(self._translation_failed)
         self._worker = worker
+        self.stop_button.setEnabled(True)
         self.thread_pool.start(worker)
 
     def _translation_progress(self, done: int, total: int):
@@ -2139,6 +2161,7 @@ class MainWindow(QMainWindow):
 
     def _translation_finished(self, result):
         self.translate_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
         self._refresh_table()
         self.save_project()
         self._worker = None
@@ -2148,6 +2171,7 @@ class MainWindow(QMainWindow):
 
     def _translation_failed(self, message: str):
         self.translate_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
         self._refresh_table()
         self._save_project_quietly()
         self._worker = None
