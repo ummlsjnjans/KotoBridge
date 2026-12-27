@@ -67,7 +67,7 @@ class DeepLTranslator:
                 raise RuntimeError(
                     f"The DeepL free Developer allowance would be exceeded by this batch "
                     f"({used:,} used + {requested:,} requested, {limit:,} total). "
-                    "KotoBridge stopped before sending it. Switch to the offline Argos provider if you have the required language pair installed."
+                    "KotoBridge stopped before sending it. Switch to your local GGUF model."
                 )
             remaining = (used, requested)
 
@@ -88,7 +88,7 @@ class DeepLTranslator:
         )
         if response.status_code == 456:
             raise RuntimeError(
-                "DeepL's character allowance was reached. KotoBridge stopped; use the offline Argos provider if you have the required language pair installed."
+                "DeepL's character allowance was reached. KotoBridge stopped; use your local GGUF model."
             )
         response.raise_for_status()
         body = response.json()
@@ -100,27 +100,3 @@ class DeepLTranslator:
             used, requested = remaining
             self._developer_chars_used = used + requested
         return output
-
-
-@dataclass
-class ArgosTranslator:
-    def translate(self, texts: list[str], source_language: str, target_language: str) -> list[str]:
-        try:
-            import argostranslate.translate
-        except ImportError as exc:
-            raise RuntimeError("Argos Translate is not installed. Run: pip install 'kotobridge[local-argos]'") from exc
-        installed = argostranslate.translate.get_installed_languages()
-        code_aliases = {
-            "JA": "ja", "ZH": "zh", "ZH-CN": "zh", "KO": "ko",
-            "EN": "en", "EN-US": "en", "EN-GB": "en", "ES": "es", "FR": "fr", "DE": "de",
-        }
-        source_code = code_aliases.get(source_language.upper(), source_language.lower())
-        target_code = code_aliases.get(target_language.upper(), target_language.lower())
-        source = next((lang for lang in installed if lang.code == source_code), None)
-        target = next((lang for lang in installed if lang.code == target_code), None)
-        if source is None or target is None:
-            raise RuntimeError("The required Argos language pair is not installed on this PC.")
-        translator = source.get_translation(target)
-        if translator is None:
-            raise RuntimeError("No installed Argos model supports this language pair.")
-        return [translator.translate(text) for text in texts]
