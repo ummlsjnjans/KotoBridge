@@ -1,6 +1,7 @@
 """In-process GGUF translation through llama-cpp-python. No model server."""
 from __future__ import annotations
 
+import os
 import re
 import threading
 
@@ -20,13 +21,21 @@ def load_model(path: str, n_ctx: int = 4096, gpu_layers: int = 0):
     with _lock:
         if _loaded is None or _loaded[0] != key:
             _loaded = None  # free the old model first
-            _loaded = (key, Llama(model_path=path, n_ctx=n_ctx, n_gpu_layers=gpu_layers, verbose=False))
+            try:
+                llm = Llama(model_path=path, n_ctx=n_ctx, n_gpu_layers=gpu_layers, verbose=False)
+            except Exception as exc:  # not ValueError: that would mark every line "failed" and hide the cause
+                raise RuntimeError(
+                    f"llama.cpp could not load this model ({exc}). It may be a newer or unsupported architecture, "
+                    "or there is not enough memory."
+                ) from exc
+            _loaded = (key, llm)
         return _loaded[1]
 
 
 class GGUFTranslator:
     max_batch_size = 1
     skip_bad_lines = True
+    line_based = True
 
     def __init__(self, path: str, style: str = "chat", n_ctx: int = 4096, gpu_layers: int = 0, temperature: float = 0.0):
         if not path:
@@ -36,12 +45,23 @@ class GGUFTranslator:
 
     @property
     def cache_id(self) -> str:
-        return f"gguf:{self.path}:{self.style}:{self.temperature}"
+        try:
+            stat = os.stat(self.path)
+            version = f"{stat.st_size}:{stat.st_mtime_ns}"  # a replaced model must not reuse old results
+        except OSError:
+            version = ""
+        return f"gguf:{self.path}:{version}:{self.style}:{self.temperature}"
+
+    def load(self):
+        return load_model(self.path, self.n_ctx, self.gpu_layers)
 
     def _prompt(self, llm, text, context, source, target, glossary, notes):
         src, dst = LANG.get(source.upper(), source), LANG.get(target.upper(), target)
         terms = "".join(f"\n{a} = {b}" for a, b in (glossary or {}).items() if a in text)
-        if self.style == "vntl":
+        style = self.style
+        if style == "auto":
+            style = "chat" if llm.metadata.get("tokenizer.chat_template") else "vntl"
+        if style == "vntl":
             meta = "\n".join(filter(None, [terms.strip(), notes.strip()]))
             return (f"<<METADATA>>\n{meta}\n<<TRANSLATE>>\n<<{src.upper()}>>\n{text}\n<<{dst.upper()}>>\n",
                     [f"<<{src.upper()}>>", "<<", "\n\n"])
@@ -80,7 +100,7 @@ class GGUFTranslator:
         for text, context in zip(texts, contexts):
             prompt, stop = self._prompt(llm, text, context, source_language, target_language, glossary, style_notes)
             with _lock:
-                result = llm.create_completion(prompt, max_tokens=512, temperature=self.temperature, stop=stop)
+                result = llm.create_completion(prompt, max_tokens=min(512, 64 + 3 * len(text)), temperature=self.temperature, stop=stop)
             self.tokens += result.get("usage", {}).get("completion_tokens", 0)
             answer = re.sub(r"<think>.*?(</think>|$)", "", result["choices"][0]["text"], flags=re.S).strip()
             if not answer:

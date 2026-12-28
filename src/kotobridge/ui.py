@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -137,6 +138,9 @@ class MainWindow(QMainWindow):
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(800)
         self.save_timer.timeout.connect(self._save_project_quietly)
+        self._shown_project = None
+        self._worker = None
+        self._file_filter = None
         self._build_ui()
         self._style()
 
@@ -1815,10 +1819,27 @@ class MainWindow(QMainWindow):
         labels = {"all": "All", "pending": "Pending", "translated": "Translated", "edited": "Edited", "failed": "Failed"}
         for key, button in self.status_buttons.items():
             button.setText(f"{labels[key]}  {counts[key]:,}")
+        same = self._shown_project is self.project
+        self._shown_project = self.project
+        if not same:
+            self._file_filter = None
+            self.file_tree.setCurrentItem(self.file_tree.topLevelItem(0))
+        position = self.table.verticalScrollBar().value()
         self._apply_filter()
+        if same:
+            self.table.verticalScrollBar().setValue(position)
+            self._fill_visible()
 
     def _refresh_file_tree(self):
         self.file_tree.blockSignals(True)
+        selected = self._file_filter
+        expanded, stack = set(), [self.file_tree.topLevelItem(i) for i in range(self.file_tree.topLevelItemCount())]
+        while stack:
+            node = stack.pop()
+            if node.isExpanded():
+                expanded.add(node.data(0, Qt.ItemDataRole.UserRole))
+            stack.extend(node.child(i) for i in range(node.childCount()))
+        nodes = {}
         self.file_tree.clear()
 
         file_counts: dict[str, list[int]] = {}
@@ -1848,6 +1869,7 @@ class MainWindow(QMainWindow):
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             item.setToolTip(0, f"{label}: {done:,} of {total:,} translated")
             item.setExpanded(expanded)
+            nodes[key] = item
             item.setForeground(0, QColor("#5553c7") if total and done == total else QColor("#42434f"))
 
             progress_cell = QWidget(self.file_tree)
@@ -1892,8 +1914,11 @@ class MainWindow(QMainWindow):
             add_row(parent, parts[-1], ("file", relative), values)
 
         self.file_tree.expandToDepth(1)
-        self.file_tree.setCurrentItem(root)
-        self._file_filter = None
+        for key, node in nodes.items():
+            if key in expanded:
+                node.setExpanded(True)
+        self.file_tree.setCurrentItem(nodes.get(selected, root))
+        self._file_filter = selected if selected in nodes else None
         self.file_tree.blockSignals(False)
 
     def _file_selection_changed(self):
@@ -2136,6 +2161,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Provider setup", str(exc))
             return
+        self._run = (self.project, self.project_file)
+        self._last_paint = self._last_save = time.monotonic()
         self.translate_button.setEnabled(False)
         self.status.setText(f"Translating {len(pending):,} strings…")
         self.progress.setValue(0)
@@ -2158,23 +2185,55 @@ class MainWindow(QMainWindow):
     def _translation_progress(self, done: int, total: int):
         self.progress.setValue(round(done * 100 / max(total, 1)))
         self.status.setText(f"Translated {done:,} / {total:,}")
+        now = time.monotonic()
+        if now - self._last_paint >= 1 and self.project is self._run[0]:
+            self._last_paint = now
+            editing = self.table.state() == QAbstractItemView.State.EditingState
+            if not editing:
+                self.table.blockSignals(True)
+                self.table.clearContents()
+                self.table.blockSignals(False)
+                self._fill_visible()
+        if now - self._last_save >= 30:
+            self._last_save = now
+            self._save_run()
+
+    def _save_run(self):
+        """Save the project that is being translated, even if another one is open now."""
+        project, path = self._run
+        if path is None and project is self.project:
+            path = self.project_file
+        if path is not None:
+            try:
+                project.save(path)
+            except OSError as exc:
+                self.status.setText(f"Auto-save failed: {exc}")
+
+    def _end_run(self):
+        self.translate_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        memory = self._worker.service.memory if self._worker else None
+        if memory:
+            memory.close()
+        self._worker = None
+        self._refresh_table()
+        self._save_run()
 
     def _translation_finished(self, result):
-        self.translate_button.setEnabled(True)
-        self.stop_button.setEnabled(False)
-        self._refresh_table()
-        self.save_project()
-        self._worker = None
+        project = self._run[0]
+        stopped = self._worker is not None and self._worker.service.cancel.is_set()
+        self._end_run()
+        if project is self.project and self.project_file is None:
+            self.save_project()
         translated, cached = result
-        self.status.setText(f"Finished · {translated:,} new translations · {cached:,} from local memory")
-        self.progress.setValue(100)
+        failed = sum(entry.status == "failed" and not entry.target.strip() for entry in project.entries)
+        summary = f"{'Stopped' if stopped else 'Finished'} · {translated:,} new · {cached:,} from local memory"
+        self.status.setText(summary + (f" · {failed:,} failed (see the Failed tab)" if failed else ""))
+        if not stopped:
+            self.progress.setValue(100)
 
     def _translation_failed(self, message: str):
-        self.translate_button.setEnabled(True)
-        self.stop_button.setEnabled(False)
-        self._refresh_table()
-        self._save_project_quietly()
-        self._worker = None
+        self._end_run()
         self.status.setText("Translation stopped · partial work saved where possible")
         QMessageBox.warning(self, "Translation failed", message)
 
@@ -2197,6 +2256,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
 
     def closeEvent(self, event):
+        if self._worker:
+            self._worker.service.cancel.set()
+            self.thread_pool.waitForDone(15000)  # let the current line finish
+            self._save_run()
         if self.project and self.project_file:
             self.save_timer.stop()
             self._save_project_quietly()

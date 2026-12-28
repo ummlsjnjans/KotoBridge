@@ -1,0 +1,73 @@
+import struct
+from pathlib import Path
+
+import pytest
+
+from kotobridge.gguf_info import engine_for
+from kotobridge.memory import TranslationMemory
+from kotobridge.models import TranslationEntry
+from kotobridge.translation import TranslationService
+from kotobridge.vn_text import translate_line
+
+
+def _text(value: str) -> bytes:
+    raw = value.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _gguf(path: Path, architecture: str, tensors: list[str], tokens: list[str]) -> str:
+    data = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 2)
+    data += _text("general.architecture") + struct.pack("<I", 8) + _text(architecture)
+    data += _text("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, len(tokens)) + b"".join(map(_text, tokens))
+    for name in tensors:
+        data += _text(name) + struct.pack("<IQIQ", 1, 1, 0, 0)
+    path.write_bytes(data)
+    return str(path)
+
+
+def test_engine_is_chosen_from_the_header(tmp_path):
+    assert engine_for(_gguf(tmp_path / "a", "t5gemma2", ["x"], ["a"])) == "voxnexus"
+    assert engine_for(_gguf(tmp_path / "b", "llama", ["output_norm.weight"], ["a"])) == "llama"
+
+
+def test_broken_conversion_is_explained(tmp_path):
+    with pytest.raises(RuntimeError, match="VoxNexus"):
+        engine_for(_gguf(tmp_path / "c", "gemma", ["token_embd.weight"], ["<src=jpn_Jpan>"]))
+    (tmp_path / "d").write_bytes(b"GGUF\x03")
+    with pytest.raises(RuntimeError, match="not a complete GGUF"):
+        engine_for(str(tmp_path / "d"))
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("「やあ」", "“EN”"),
+    ("「……！？」", "“......!?”"),
+    ("{b}やあ{/b}", "{b}EN{/b}"),
+    ("やあ[name]", "EN[name]"),
+    ("「やあ[name]」", "“EN[name]”"),
+])
+def test_tags_quotes_and_punctuation_stay_out_of_the_model(source, expected):
+    assert translate_line(source, "EN-US", lambda _text: "EN") == expected
+
+
+class LineModel:
+    max_batch_size = 1
+    line_based = True
+    segment_placeholders = True
+
+    def __init__(self):
+        self.calls = []
+
+    def translate_with_context(self, texts, contexts, source, target, glossary=None, style_notes=""):
+        self.calls.extend(texts)
+        return ["Hi"]
+
+
+def test_repeated_lines_are_translated_once_and_progress_completes(tmp_path):
+    model, seen = LineModel(), []
+    memory = TranslationMemory(tmp_path / "m.sqlite3")
+    entries = [TranslationEntry.build("やあ", "a.ks", [i], "Dialogue") for i in range(3)]
+    TranslationService(model, memory).translate_entries(entries, "JA", "EN-US", progress=lambda *a: seen.append(a))
+    memory.close()
+    assert model.calls == ["やあ"]
+    assert [entry.target for entry in entries] == ["Hi"] * 3
+    assert seen[-1] == (3, 3)

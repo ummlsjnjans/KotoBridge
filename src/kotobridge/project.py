@@ -101,7 +101,9 @@ class Project:
             "entries": [entry.to_dict() for entry in self.entries],
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)  # a crash mid-save must not destroy the project
 
     @classmethod
     def load(cls, path: Path) -> "Project":
