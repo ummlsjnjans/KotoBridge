@@ -7,11 +7,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
+    QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from kotobridge.bench import SAMPLES
+from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
 from kotobridge.local_llm import GGUFTranslator, chrf
 from kotobridge.voxnexus import VoxNexusTranslator
@@ -24,9 +25,11 @@ def make_translator():
     s = settings()
     path, gpu = s.value("gguf/path", ""), s.value("gguf/gpu", -1, int)
     if not path:
-        raise ValueError("Choose a GGUF model first (Local model button).")
+        raise ValueError("Choose a model first (Local model button).")
+    if model_folder(path):
+        return CT2Translator(path, gpu)
     if engine_for(path) == "voxnexus":
-        return VoxNexusTranslator(path, gpu, use_context=s.value("gguf/context", False, bool))
+        return VoxNexusTranslator(path, gpu)
     return GGUFTranslator(path, s.value("gguf/style", "auto"), s.value("gguf/ctx", 4096, int),
                           gpu, s.value("gguf/temp", 0.0, float))
 
@@ -71,7 +74,7 @@ class LocalModelDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self.path)
         row.addWidget(browse)
-        form.addRow("GGUF model", row)
+        form.addRow("Model file", row)
         self.style = QComboBox()
         self.style.addItem("Automatic (recommended)", "auto")
         self.style.addItem("Model's chat template", "chat")
@@ -88,9 +91,6 @@ class LocalModelDialog(QDialog):
         for label, widget in (("Prompt format", self.style), ("Context size", self.ctx),
                               ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
-        self.context = QCheckBox("Read the previous line too (experimental, slower; VoxNexus only)")
-        self.context.setChecked(s.value("gguf/context", False, bool))
-        form.addRow("Context", self.context)
         self.line = QLineEdit()
         self.line.setPlaceholderText("Type a Japanese line, then press Test line")
         layout.addWidget(self.line)
@@ -113,14 +113,14 @@ class LocalModelDialog(QDialog):
         layout.addWidget(self.table)
 
     def browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Choose model", "", "GGUF models (*.gguf)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose model", "", "Models (*.gguf model.bin)")
         if path:
             self.path.setText(path)
 
     def save(self):
         s = settings()
         for key, value in (("path", self.path.text().strip()), ("style", self.style.currentData()),
-                           ("ctx", self.ctx.value()), ("gpu", self.gpu.value()), ("temp", self.temp.value()), ("context", self.context.isChecked())):
+                           ("ctx", self.ctx.value()), ("gpu", self.gpu.value()), ("temp", self.temp.value())):
             s.setValue(f"gguf/{key}", value)
 
     def test(self):

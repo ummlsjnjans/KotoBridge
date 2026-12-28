@@ -52,7 +52,7 @@ jobs:
       - name: Install Python app and build tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . pytest pyinstaller
+          python -m pip install -e . pytest pyinstaller "ctranslate2>=4.9" "tokenizers>=0.21"
           python -m pip install "llama-cpp-python>=0.3.36" --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
       - name: Build and stage the in-process Rust archive extension
         shell: pwsh
@@ -91,6 +91,10 @@ jobs:
           & $py build/voxnexus-src/convert_hf_to_gguf.py $tiny --outfile $gguf --outtype f32
           $env:PYTHONPATH = "src"
           python tests/smoke_voxnexus.py $gguf
+          $ct2 = Join-Path $env:RUNNER_TEMP "tiny_ct2"
+          & $py -m pip install ctranslate2
+          & "$venv/Scripts/ct2-transformers-converter.exe" --model $tiny --output_dir $ct2 --quantization int8 --copy_files tokenizer.json tokenizer_config.json
+          python tests/smoke_ct2.py $ct2
           "TINY_GGUF=$gguf" >> $env:GITHUB_ENV
       - name: Verify in-process Rust ZIP open and extraction
         shell: pwsh
@@ -156,7 +160,7 @@ jobs:
           Copy-Item native/KotoBridge.EngineCore/UPSTREAM-NOTICE.md build/licenses/ENGINECORE-UPSTREAM-NOTICE.md -Force
           Copy-Item native/KotoBridge.EngineCore/Malie/MseLib/MSE-LICENSE.txt build/licenses/MALIE-MSE-LICENSE.txt -Force
       - name: Build KotoBridge desktop app
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --add-binary "src/kotobridge/engine_voxnexus/kotovox-vulkan.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" --add-data "build/native;native" --add-data "build/licenses;licenses" src/kotobridge/__main__.py
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --add-binary "src/kotobridge/engine_voxnexus/kotovox-vulkan.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --collect-all ctranslate2 --collect-all tokenizers --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" --add-data "build/native;native" --add-data "build/licenses;licenses" src/kotobridge/__main__.py
       - name: Check that the single exe works on its own in an empty folder
         shell: pwsh
         run: |
