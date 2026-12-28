@@ -1,0 +1,59 @@
+"""Headless benchmark: python -m kotobridge.bench MODEL.gguf [pairs.tsv]"""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+from kotobridge.gguf_info import engine_for
+from kotobridge.local_llm import GGUFTranslator, chrf
+from kotobridge.voxnexus import VoxNexusTranslator
+
+SAMPLES = [
+    ("おはよう。よく眠れた？", "Good morning. Did you sleep well?"),
+    ("べ、別にあんたのためじゃないんだからね！", "I-It's not like I did it for you!"),
+    ("先輩、今日は一緒に帰りませんか？", "Senpai, would you like to walk home together today?"),
+    ("雨が降りそうだから、傘を持っていこう。", "It looks like rain, so let's take an umbrella."),
+    ("……もう、誰も失いたくないんだ。", "...I don't want to lose anyone else."),
+    ("冗談だよ。そんなに怒るなって。", "I'm joking. Don't get so mad."),
+]
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print(__doc__)
+        return 2
+    pairs = SAMPLES
+    try:
+        if len(argv) > 1:
+            rows = [r.split("\t") for r in Path(argv[1]).read_text(encoding="utf-8-sig").splitlines() if r.strip()]
+            pairs = [(r[0], r[1] if len(r) > 1 else "") for r in rows]
+        voxnexus = engine_for(argv[0]) == "voxnexus"
+        translator = VoxNexusTranslator(argv[0], -1) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
+        start = time.perf_counter()
+        translator.load()
+        print(f"engine: {'voxnexus' if voxnexus else 'llama.cpp'} · load {time.perf_counter() - start:.2f} s")
+        total, scores = 0.0, []
+        for japanese, reference in pairs:
+            start = time.perf_counter()
+            try:
+                output = translator.translate([japanese], "JA", "EN-US")[0]
+            except ValueError as exc:
+                output = f"<failed: {exc}>"
+            seconds = time.perf_counter() - start
+            total += seconds
+            if reference:
+                scores.append(chrf(output, reference))
+            print(f"{seconds:6.2f}s  {japanese} -> {output}")
+        score = f" · chrF {sum(scores) / len(scores):.1f}" if scores else ""
+        print(f"{len(pairs)} lines · {total / max(len(pairs), 1):.3f} s/line · "
+              f"{translator.tokens / max(total, 1e-9):.1f} tok/s{score}")
+    except (RuntimeError, OSError, UnicodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,28 +11,24 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from kotobridge.local_llm import GGUFTranslator, chrf, load_model
-
-SAMPLES = [
-    ("おはよう。よく眠れた？", "Good morning. Did you sleep well?"),
-    ("べ、別にあんたのためじゃないんだからね！", "I-It's not like I did it for you!"),
-    ("先輩、今日は一緒に帰りませんか？", "Senpai, would you like to walk home together today?"),
-    ("雨が降りそうだから、傘を持っていこう。", "It looks like rain, so let's take an umbrella."),
-    ("……もう、誰も失いたくないんだ。", "...I don't want to lose anyone else."),
-    ("冗談だよ。そんなに怒るなって。", "I'm joking. Don't get so mad."),
-]
-
+from kotobridge.bench import SAMPLES
+from kotobridge.gguf_info import engine_for
+from kotobridge.local_llm import GGUFTranslator, chrf
+from kotobridge.voxnexus import VoxNexusTranslator
 
 def settings() -> QSettings:
     return QSettings("KotoBridge", "KotoBridge")
 
 
-def make_translator() -> GGUFTranslator:
+def make_translator():
     s = settings()
-    return GGUFTranslator(
-        s.value("gguf/path", ""), s.value("gguf/style", "chat"), s.value("gguf/ctx", 4096, int),
-        s.value("gguf/gpu", 0, int), s.value("gguf/temp", 0.0, float),
-    )
+    path, gpu = s.value("gguf/path", ""), s.value("gguf/gpu", -1, int)
+    if not path:
+        raise ValueError("Choose a GGUF model first (Local model button).")
+    if engine_for(path) == "voxnexus":
+        return VoxNexusTranslator(path, gpu)
+    return GGUFTranslator(path, s.value("gguf/style", "auto"), s.value("gguf/ctx", 4096, int),
+                          gpu, s.value("gguf/temp", 0.0, float))
 
 
 class Job(QThread):
@@ -46,7 +42,7 @@ class Job(QThread):
     def run(self):
         try:
             t = self.translator
-            load_model(t.path, t.n_ctx, t.gpu_layers)  # keep load time out of the timings
+            t.load()  # keep load time out of the timings
             for i, text in enumerate(self.lines):
                 if self.isInterruptionRequested():
                     break
@@ -75,14 +71,15 @@ class LocalModelDialog(QDialog):
         row.addWidget(browse)
         form.addRow("GGUF model", row)
         self.style = QComboBox()
+        self.style.addItem("Automatic (recommended)", "auto")
         self.style.addItem("Model's chat template", "chat")
         self.style.addItem("VNTL raw format", "vntl")
-        self.style.setCurrentIndex(max(0, self.style.findData(s.value("gguf/style", "chat"))))
+        self.style.setCurrentIndex(max(0, self.style.findData(s.value("gguf/style", "auto"))))
         self.ctx, self.gpu, self.temp = QSpinBox(), QSpinBox(), QDoubleSpinBox()
         self.ctx.setRange(512, 32768)
         self.ctx.setValue(s.value("gguf/ctx", 4096, int))
         self.gpu.setRange(-1, 999)
-        self.gpu.setValue(s.value("gguf/gpu", 0, int))
+        self.gpu.setValue(s.value("gguf/gpu", -1, int))
         self.temp.setRange(0, 1.5)
         self.temp.setSingleStep(0.1)
         self.temp.setValue(s.value("gguf/temp", 0.0, float))
@@ -132,7 +129,7 @@ class LocalModelDialog(QDialog):
         self.save()
         try:
             translator = make_translator()
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "Local model", str(exc))
             return
         self.stats = []

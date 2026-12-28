@@ -8,6 +8,7 @@ on:
       - "src/**"
       - "native/**"
       - "tests/**"
+      - "scripts/**"
       - "README.md"
       - "CHANGELOG.md"
       - "docs/**"
@@ -62,6 +63,24 @@ jobs:
           if (-not (Test-Path $extension)) { throw "Cargo did not produce the KotoBridge Rust archive extension: $extension" }
           Copy-Item $extension src/kotobridge/_archive_native.pyd -Force
           python -c "from kotobridge import _archive_native; print('Rust archive core:', _archive_native.IMPLEMENTATION)"
+      - name: Build the VoxNexus translation engine
+        run: python scripts/build_voxnexus.py
+      - name: Smoke test the VoxNexus engine with a tiny model
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP "convert"
+          python -m venv $venv
+          $py = Join-Path $venv "Scripts/python.exe"
+          & $py -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          & $py -m pip install "numpy<3" safetensors tokenizers transformers sentencepiece protobuf
+          $tiny = Join-Path $env:RUNNER_TEMP "tiny_hf"
+          $gguf = Join-Path $env:RUNNER_TEMP "tiny.gguf"
+          & $py build/voxnexus-src/tools/voxnexus-mt/tests/make-tiny-model.py $tiny
+          $env:PYTHONPATH = "build/voxnexus-src/gguf-py"
+          & $py build/voxnexus-src/convert_hf_to_gguf.py $tiny --outfile $gguf --outtype f32
+          $env:PYTHONPATH = "src"
+          python tests/smoke_voxnexus.py $gguf
       - name: Verify in-process Rust ZIP open and extraction
         shell: pwsh
         run: |
@@ -113,7 +132,7 @@ jobs:
           $env:KOTOBRIDGE_REQUIRE_RUST_ARCHIVE = "1"
           python -m pytest -q
       - name: Build KotoBridge desktop app
-        run: pyinstaller --noconfirm --clean --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" src/kotobridge/__main__.py
+        run: pyinstaller --noconfirm --clean --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" src/kotobridge/__main__.py
       - name: Bundle native engine runtime inside the app
         shell: pwsh
         run: |
@@ -124,6 +143,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/KotoBridge/licenses | Out-Null
           Copy-Item LICENSE dist/KotoBridge/licenses/KotoBridge-LICENSE.txt -Force
+          Copy-Item src/kotobridge/engine_voxnexus/LICENSE-voxnexus-mt.txt dist/KotoBridge/licenses/ -Force
           Copy-Item licenses/CAMELLIA-NOTICE.md dist/KotoBridge/licenses/CAMELLIA-NOTICE.md -Force
           Copy-Item licenses/GARBRO-MALIE-REFERENCE-NOTICE.md dist/KotoBridge/licenses/GARBRO-MALIE-REFERENCE-NOTICE.md -Force
           Copy-Item licenses/GARBRO-LICENSE.txt dist/KotoBridge/licenses/GARBRO-LICENSE.txt -Force

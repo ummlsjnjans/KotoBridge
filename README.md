@@ -6,7 +6,7 @@ KotoBridge has its own application, translation workflow, project format, engine
 
 KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 
-> Development build 0.4.2. Engine-format detection is not a promise that every game edition is compatible: packed, encrypted, modified, or unusual titles may need format-specific validation.
+> Development build 0.5.0. Engine-format detection is not a promise that every game edition is compatible: packed, encrypted, modified, or unusual titles may need format-specific validation.
 
 ## What it does
 
@@ -20,6 +20,19 @@ KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 - Builds installable ZIP patches from only the changed script/data files. Unchanged images, music, voice, movies, and other game assets are not staged or packaged.
 - Verifies original-game hashes before applying a patch, creates backups, rejects unsafe paths and executable payloads, and attempts rollback if installation fails.
 - Exports a data-only `.kbpatch` for sharing translation work between KotoBridge projects. A `.kbpatch` is not an installable game patch.
+
+## Local models
+
+| Model file | Engine |
+|---|---|
+| VoxNexus-MT / T5Gemma 2 GGUF (`t5gemma2`) | voxnexus-mt.cpp, built into the Windows app. From source: `python scripts/build_voxnexus.py` |
+| Other GGUF language models | llama-cpp-python |
+
+The engine is picked from the file header. A broken conversion is reported with the reason.
+
+VoxNexus-MT is a sentence-level translator: it ignores context and style notes, and glossary names are substituted into the source line. Get `VoxNexus-MT-0.6B-Q4_0.gguf` from Hugging Face (`voxnexusai/VoxNexus-MT-0.6B-GGUF`; accept its licence there first). The weights have their own licence, the VoxNexus MT Community License, and are not bundled.
+
+Benchmark without the window: `python -m kotobridge.bench model.gguf [japanese<TAB>english.tsv]`.
 
 ## Built-in engine support
 

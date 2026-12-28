@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — Local models that run
+
+- Run VoxNexus-MT (T5Gemma 2 encoder-decoder) models in-process through voxnexus-mt.cpp v0.1.3.
+- Explain broken or incomplete GGUF files instead of failing silently; model load errors no longer mark every line as failed.
+- Translate repeated lines once; punctuation-only lines, wrapping quotes and game tags no longer depend on the model.
+- One translation-memory connection per run (WAL), closed afterwards. Project files are saved atomically.
+- Keep the file selection and scroll position after edits; show rows as they are translated; autosave during long runs; switching projects mid-run no longer loses work.
+- Automatic prompt format, GPU offload by default, output length limited by line length.
+- Headless benchmark: `python -m kotobridge.bench`.
+
 ## 0.4.2 — Extraction destination safety
 
 - Reject symbolic-link extraction destinations before resolving/canonicalizing output paths. Apply the same destination check before dispatching to ZIP, XP3, or Malie providers.
