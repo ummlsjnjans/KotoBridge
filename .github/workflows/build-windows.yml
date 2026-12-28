@@ -93,8 +93,18 @@ jobs:
           python tests/smoke_voxnexus.py $gguf
           $ct2 = Join-Path $env:RUNNER_TEMP "tiny_ct2"
           & $py -m pip install ctranslate2
-          & "$venv/Scripts/ct2-transformers-converter.exe" --model $tiny --output_dir $ct2 --quantization int8 --copy_files tokenizer.json tokenizer_config.json
-          python tests/smoke_ct2.py $ct2
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Invoke-Reported([scriptblock]$command) {
+            $log = & $command 2>&1 | ForEach-Object { "$_" }
+            $log | Write-Host
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::$(($log | Select-Object -Last 25) -join '%0A')"
+              exit 1
+            }
+          }
+          Invoke-Reported { & "$venv/Scripts/ct2-transformers-converter.exe" --model $tiny --output_dir $ct2 --quantization int8 --copy_files tokenizer.json tokenizer_config.json }
+          Invoke-Reported { python tests/smoke_ct2.py $ct2 }
+          $PSNativeCommandUseErrorActionPreference = $true
           "TINY_GGUF=$gguf" >> $env:GITHUB_ENV
       - name: Verify in-process Rust ZIP open and extraction
         shell: pwsh
