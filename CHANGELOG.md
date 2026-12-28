@@ -2,6 +2,7 @@
 
 ## 0.5.0 — Local models that run
 
+- The Windows build is now a single `KotoBridge.exe`; there is nothing to unzip.
 - GPU translation through Vulkan (NVIDIA, AMD, Intel) with automatic CPU fallback.
 - Several lines at once on CPUs with 8 or more threads.
 - Optional, experimental: read the previous line for context.

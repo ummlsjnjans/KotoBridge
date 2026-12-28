@@ -142,43 +142,39 @@ jobs:
         run: |
           $env:KOTOBRIDGE_REQUIRE_RUST_ARCHIVE = "1"
           python -m pytest -q
-      - name: Build KotoBridge desktop app
-        run: pyinstaller --noconfirm --clean --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --add-binary "src/kotobridge/engine_voxnexus/kotovox-vulkan.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" src/kotobridge/__main__.py
-      - name: Bundle native engine runtime inside the app
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist/KotoBridge/native | Out-Null
-          Copy-Item -Path build/native/* -Destination dist/KotoBridge/native -Recurse -Force
       - name: Copy application and third-party license notices
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/KotoBridge/licenses | Out-Null
-          Copy-Item LICENSE dist/KotoBridge/licenses/KotoBridge-LICENSE.txt -Force
-          Copy-Item src/kotobridge/engine_voxnexus/LICENSE-voxnexus-mt.txt dist/KotoBridge/licenses/ -Force
-          Copy-Item licenses/CAMELLIA-NOTICE.md dist/KotoBridge/licenses/CAMELLIA-NOTICE.md -Force
-          Copy-Item licenses/GARBRO-MALIE-REFERENCE-NOTICE.md dist/KotoBridge/licenses/GARBRO-MALIE-REFERENCE-NOTICE.md -Force
-          Copy-Item licenses/GARBRO-LICENSE.txt dist/KotoBridge/licenses/GARBRO-LICENSE.txt -Force
-          Copy-Item licenses/GARBRO-NOTICE.md dist/KotoBridge/licenses/GARBRO-NOTICE.md -Force
-          Copy-Item native/KotoBridge.EngineCore/UPSTREAM-LICENSE.txt dist/KotoBridge/licenses/ENGINECORE-UPSTREAM-LICENSE.txt -Force
-          Copy-Item native/KotoBridge.EngineCore/UPSTREAM-NOTICE.md dist/KotoBridge/licenses/ENGINECORE-UPSTREAM-NOTICE.md -Force
-          Copy-Item native/KotoBridge.EngineCore/Malie/MseLib/MSE-LICENSE.txt dist/KotoBridge/licenses/MALIE-MSE-LICENSE.txt -Force
-      - name: Check that the packaged app can load and run a model
+          New-Item -ItemType Directory -Force build/licenses | Out-Null
+          Copy-Item LICENSE build/licenses/KotoBridge-LICENSE.txt -Force
+          Copy-Item src/kotobridge/engine_voxnexus/LICENSE-voxnexus-mt.txt build/licenses/ -Force
+          Copy-Item licenses/CAMELLIA-NOTICE.md build/licenses/CAMELLIA-NOTICE.md -Force
+          Copy-Item licenses/GARBRO-MALIE-REFERENCE-NOTICE.md build/licenses/GARBRO-MALIE-REFERENCE-NOTICE.md -Force
+          Copy-Item licenses/GARBRO-LICENSE.txt build/licenses/GARBRO-LICENSE.txt -Force
+          Copy-Item licenses/GARBRO-NOTICE.md build/licenses/GARBRO-NOTICE.md -Force
+          Copy-Item native/KotoBridge.EngineCore/UPSTREAM-LICENSE.txt build/licenses/ENGINECORE-UPSTREAM-LICENSE.txt -Force
+          Copy-Item native/KotoBridge.EngineCore/UPSTREAM-NOTICE.md build/licenses/ENGINECORE-UPSTREAM-NOTICE.md -Force
+          Copy-Item native/KotoBridge.EngineCore/Malie/MseLib/MSE-LICENSE.txt build/licenses/MALIE-MSE-LICENSE.txt -Force
+      - name: Build KotoBridge desktop app
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --add-binary "src/kotobridge/engine_voxnexus/kotovox-vulkan.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" --add-data "build/native;native" --add-data "build/licenses;licenses" src/kotobridge/__main__.py
+      - name: Check that the single exe works on its own in an empty folder
         shell: pwsh
         run: |
-          $app = Start-Process dist/KotoBridge/KotoBridge.exe -ArgumentList "--selftest `"$env:TINY_GGUF`"" -PassThru
-          if (-not $app.WaitForExit(180000)) { $app.Kill(); throw "Packaged self-test hung" }
+          $empty = Join-Path $env:RUNNER_TEMP "only-the-exe"
+          New-Item -ItemType Directory -Force $empty | Out-Null
+          Copy-Item dist/KotoBridge.exe $empty
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $app = Start-Process (Join-Path $empty "KotoBridge.exe") -ArgumentList "--selftest `"$env:TINY_GGUF`"" -WorkingDirectory $empty -PassThru
+          if (-not $app.WaitForExit(180000)) { $app.Kill($true); throw "Packaged self-test hung" }
           if ($app.ExitCode -ne 0) { throw "Packaged self-test failed with exit code $($app.ExitCode)" }
-      - name: Package standalone Windows app
-        shell: pwsh
-        run: Compress-Archive -Path dist/KotoBridge/* -DestinationPath KotoBridge-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: KotoBridge-windows-x64
-          path: KotoBridge-windows-x64.zip
+          path: dist/KotoBridge.exe
           if-no-files-found: error
-      - name: Save the zip as a draft release (visible only to the repository owner)
+      - name: Save the exe as a draft release (visible only to the repository owner)
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" KotoBridge-windows-x64.zip --draft --target "${{ github.sha }}" --title "KotoBridge build ${{ github.run_number }}" --notes "Windows x64. Unzip and run KotoBridge.exe."
+        run: gh release create "build-${{ github.run_number }}" dist/KotoBridge.exe --draft --target "${{ github.sha }}" --title "KotoBridge build ${{ github.run_number }}" --notes "Windows x64. Download KotoBridge.exe and run it; nothing to unzip."
