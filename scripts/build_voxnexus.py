@@ -8,7 +8,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.3"
-SOURCE, BUILD = ROOT / "build" / "voxnexus-src", ROOT / "build" / "voxnexus"
+VULKAN = "--vulkan" in sys.argv[1:]  # second library for GPUs; needs the Vulkan SDK
+SOURCE = ROOT / "build" / "voxnexus-src"
+BUILD = ROOT / "build" / ("voxnexus-vulkan" if VULKAN else "voxnexus")
 OUTPUT = ROOT / "src" / "kotobridge" / "engine_voxnexus"
 
 
@@ -20,10 +22,10 @@ def main():
     if not SOURCE.exists():
         run("git", "clone", "--depth", "1", "--branch", TAG, "https://github.com/VoxNexusAI/voxnexus-mt.cpp", SOURCE)
     run("cmake", "-S", ROOT / "native" / "voxnexus", "-B", BUILD, "-DCMAKE_BUILD_TYPE=Release",
-        f"-DVOXNEXUS_SOURCE={SOURCE.as_posix()}")
+        f"-DVOXNEXUS_SOURCE={SOURCE.as_posix()}", f"-DKOTOVOX_VULKAN={'ON' if VULKAN else 'OFF'}")
     run("cmake", "--build", BUILD, "--config", "Release", "--target", "kotovox", "--parallel")
-    names = {"win32": "kotovox.dll", "darwin": "libkotovox.dylib"}
-    name = names.get(sys.platform, "libkotovox.so")
+    stem = "kotovox-vulkan" if VULKAN else "kotovox"
+    name = {"win32": f"{stem}.dll", "darwin": f"lib{stem}.dylib"}.get(sys.platform, f"lib{stem}.so")
     built = next((path for path in BUILD.rglob(name)), None)
     if built is None:
         raise SystemExit(f"Build finished but {name} was not found.")

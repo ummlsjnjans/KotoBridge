@@ -2,6 +2,9 @@
 
 ## 0.5.0 — Local models that run
 
+- GPU translation through Vulkan (NVIDIA, AMD, Intel) with automatic CPU fallback.
+- Several lines at once on CPUs with 8 or more threads.
+- Optional, experimental: read the previous line for context.
 - Run VoxNexus-MT (T5Gemma 2 encoder-decoder) models in-process through voxnexus-mt.cpp v0.1.3.
 - Explain broken or incomplete GGUF files instead of failing silently; model load errors no longer mark every line as failed.
 - Translate repeated lines once; punctuation-only lines, wrapping quotes and game tags no longer depend on the model.

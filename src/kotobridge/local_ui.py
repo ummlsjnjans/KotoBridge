@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -26,7 +26,7 @@ def make_translator():
     if not path:
         raise ValueError("Choose a GGUF model first (Local model button).")
     if engine_for(path) == "voxnexus":
-        return VoxNexusTranslator(path, gpu)
+        return VoxNexusTranslator(path, gpu, use_context=s.value("gguf/context", False, bool))
     return GGUFTranslator(path, s.value("gguf/style", "auto"), s.value("gguf/ctx", 4096, int),
                           gpu, s.value("gguf/temp", 0.0, float))
 
@@ -34,6 +34,7 @@ def make_translator():
 class Job(QThread):
     row = Signal(int, str, float, int)
     failed = Signal(str)
+    device = Signal(str)
 
     def __init__(self, translator, lines, parent):
         super().__init__(parent)
@@ -43,6 +44,7 @@ class Job(QThread):
         try:
             t = self.translator
             t.load()  # keep load time out of the timings
+            self.device.emit(getattr(t, "device", ""))
             for i, text in enumerate(self.lines):
                 if self.isInterruptionRequested():
                     break
@@ -84,8 +86,11 @@ class LocalModelDialog(QDialog):
         self.temp.setSingleStep(0.1)
         self.temp.setValue(s.value("gguf/temp", 0.0, float))
         for label, widget in (("Prompt format", self.style), ("Context size", self.ctx),
-                              ("GPU layers (-1 = all)", self.gpu), ("Temperature", self.temp)):
+                              ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
+        self.context = QCheckBox("Read the previous line too (experimental, slower; VoxNexus only)")
+        self.context.setChecked(s.value("gguf/context", False, bool))
+        form.addRow("Context", self.context)
         self.line = QLineEdit()
         self.line.setPlaceholderText("Type a Japanese line, then press Test line")
         layout.addWidget(self.line)
@@ -115,7 +120,7 @@ class LocalModelDialog(QDialog):
     def save(self):
         s = settings()
         for key, value in (("path", self.path.text().strip()), ("style", self.style.currentData()),
-                           ("ctx", self.ctx.value()), ("gpu", self.gpu.value()), ("temp", self.temp.value())):
+                           ("ctx", self.ctx.value()), ("gpu", self.gpu.value()), ("temp", self.temp.value()), ("context", self.context.isChecked())):
             s.setValue(f"gguf/{key}", value)
 
     def test(self):
@@ -138,6 +143,8 @@ class LocalModelDialog(QDialog):
             for column, value in enumerate((ja, "", ref, "", "")):
                 self.table.setItem(i, column, QTableWidgetItem(value))
         self.job = Job(translator, [ja for ja, _ in pairs], self)
+        self.device_name = ""
+        self.job.device.connect(lambda name: setattr(self, "device_name", name))
         self.job.row.connect(self.show_row)
         self.job.failed.connect(lambda message: QMessageBox.warning(self, "Model error", message))
         self.job.finished.connect(lambda: [b.setEnabled(True) for b in self.actions])
@@ -156,7 +163,7 @@ class LocalModelDialog(QDialog):
         total = sum(x[0] for x in self.stats)
         scores = [x[2] for x in self.stats if x[2] is not None]
         average = f" · avg score {sum(scores) / len(scores):.1f}" if scores else ""
-        self.setWindowTitle(f"{len(self.stats)} lines · {total / len(self.stats):.2f} s/line · "
+        self.setWindowTitle(f"{self.device_name + ' · ' if self.device_name else ''}{len(self.stats)} lines · {total / len(self.stats):.2f} s/line · "
                             f"{sum(x[1] for x in self.stats) / max(total, 1e-9):.1f} tok/s{average}")
 
     def load_file(self):
