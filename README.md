@@ -30,7 +30,9 @@ KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 
 The engine is picked from the file header. A broken conversion is reported with the reason.
 
-VoxNexus-MT is a sentence-level translator: it ignores context and style notes, and glossary names are substituted into the source line. Get `VoxNexus-MT-0.6B-Q4_0.gguf` from Hugging Face (`voxnexusai/VoxNexus-MT-0.6B-GGUF`; accept its licence there first). The weights have their own licence, the VoxNexus MT Community License, and are not bundled.
+The Windows build uses a GPU through Vulkan when there is one (set GPU layers to 0 to force the CPU).
+
+VoxNexus-MT is a sentence-level translator: it ignores style notes, reads context only through the experimental "previous line" option, and glossary names are substituted into the source line. Get `VoxNexus-MT-0.6B-Q4_0.gguf` from Hugging Face (`voxnexusai/VoxNexus-MT-0.6B-GGUF`; accept its licence there first). The weights have their own licence, the VoxNexus MT Community License, and are not bundled.
 
 Benchmark without the window: `python -m kotobridge.bench model.gguf [japanese<TAB>english.tsv]`.
 

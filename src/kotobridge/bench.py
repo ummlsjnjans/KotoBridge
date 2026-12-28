@@ -1,6 +1,7 @@
 """Headless benchmark: python -m kotobridge.bench MODEL.gguf [pairs.tsv]"""
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -30,10 +31,10 @@ def main(argv=None) -> int:
             rows = [r.split("\t") for r in Path(argv[1]).read_text(encoding="utf-8-sig").splitlines() if r.strip()]
             pairs = [(r[0], r[1] if len(r) > 1 else "") for r in rows]
         voxnexus = engine_for(argv[0]) == "voxnexus"
-        translator = VoxNexusTranslator(argv[0], -1) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
+        translator = VoxNexusTranslator(argv[0], int(os.environ.get("KOTOBRIDGE_GPU_LAYERS", "-1"))) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
         start = time.perf_counter()
         translator.load()
-        print(f"engine: {'voxnexus' if voxnexus else 'llama.cpp'} · load {time.perf_counter() - start:.2f} s")
+        print(f"engine: {'voxnexus' if voxnexus else 'llama.cpp'} · {getattr(translator, 'device', '')} · load {time.perf_counter() - start:.2f} s")
         total, scores = 0.0, []
         for japanese, reference in pairs:
             start = time.perf_counter()

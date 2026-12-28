@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
@@ -39,52 +40,67 @@ class TranslationService:
         details.extend(neighbors)
         return "\n".join(details)
 
-    def _memory_context(self, entry: TranslationEntry) -> str:
-        return entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items())) + self.cache_id
+    def _memory_context(self, entry: TranslationEntry, window: str = "") -> str:
+        material = entry.context + "\n" + self.style_notes + "\n" + repr(sorted(self.glossary.items())) + self.cache_id
+        # a translator that reads the neighbouring lines must not reuse a result made next to different ones
+        return material + window if getattr(self.translator, "uses_context", False) else material
 
-    def _translate_lines(self, entries, pending, source_language, target_language, progress) -> int:
-        """One line at a time for local models. Identical lines are translated once."""
+    def _one_line(self, entry, context, source_language, target_language) -> str:
         translator = self.translator
-        segment = getattr(translator, "segment_placeholders", False)
-        done: dict[tuple[str, str], str] = {}
-        translated = finished = 0
 
-        def model(text, context):
+        def model(text):
             return translator.translate_with_context(
                 [text], [context], source_language, target_language,
                 glossary=self.glossary, style_notes=self.style_notes,
             )[0]
 
-        for index, entry in pending:
-            if self.cancel.is_set():
-                break
-            key = (entry.source, entry.context)
-            context = self._context_window(entries, index)
-            try:
-                target = done.get(key)
-                if target is None:
-                    def segmented():
-                        return translate_line(entry.source, target_language, lambda text: model(text, context))
+        def segmented():
+            return translate_line(entry.source, target_language, model)
 
-                    mask = protect_placeholders(entry.source)
-                    if segment or not mask.tokens:
-                        target = segmented()
+        mask = protect_placeholders(entry.source)
+        if getattr(translator, "segment_placeholders", False) or not mask.tokens:
+            return segmented()
+        try:
+            return mask.restore(model(mask.text))
+        except ValueError:
+            return segmented()
+
+    def _translate_lines(self, entries, pending, source_language, target_language, progress) -> int:
+        """Line by line for local models. Identical lines are translated once, several at a time if possible."""
+        done: dict[tuple, str] = {}
+        translated = finished = 0
+        loader = getattr(self.translator, "load", None)
+        if pending and getattr(self.translator, "workers", 1) > 1 and loader:
+            loader()  # the device decides how many lines can run at once
+        workers = max(1, getattr(self.translator, "workers", 1))
+        uses_context = getattr(self.translator, "uses_context", False)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for start in range(0, len(pending), workers):
+                if self.cancel.is_set():
+                    break
+                group, running = [], {}
+                for index, entry in pending[start:start + workers]:
+                    window = self._context_window(entries, index)
+                    key = (entry.source, entry.context, window if uses_context else "")
+                    group.append((entry, window, key))
+                    if key not in done and key not in running:
+                        running[key] = pool.submit(self._one_line, entry, window, source_language, target_language)
+                for entry, window, key in group:
+                    try:
+                        target = done[key] if key in done else running[key].result()
+                    except ValueError:  # one bad line must not stop a whole local run
+                        entry.status = "failed"
                     else:
-                        try:
-                            target = mask.restore(model(mask.text, context))
-                        except ValueError:
-                            target = segmented()
-            except ValueError:  # one bad line must not stop a whole local run
-                entry.status = "failed"
-            else:
-                done[key] = entry.target = target
-                entry.status = "translated" if target.strip() else "untranslated"
-                if self.memory and target.strip():
-                    self.memory.put(entry.source, target, source_language, target_language, self._memory_context(entry))
-                translated += 1
-            finished += 1
-            if progress:
-                progress(finished, len(pending))
+                        done[key] = entry.target = target
+                        entry.status = "translated" if target.strip() else "untranslated"
+                        if self.memory and target.strip():
+                            self.memory.put(entry.source, target, source_language, target_language,
+                                            self._memory_context(entry, window))
+                        translated += 1
+                    finished += 1
+                    if progress:
+                        progress(finished, len(pending))
         return translated
 
     def translate_entries(
@@ -99,7 +115,7 @@ class TranslationService:
         for index, entry in enumerate(entries):
             if entry.target.strip() or not entry.source.strip():
                 continue
-            cached = self.memory.get(entry.source, source_language, target_language, self._memory_context(entry)) if self.memory else None
+            cached = self.memory.get(entry.source, source_language, target_language, self._memory_context(entry, self._context_window(entries, index))) if self.memory else None
             if cached:
                 entry.target = cached
                 entry.status = "translated"

@@ -31,7 +31,7 @@ on:
       - ".github/workflows/build-windows.yml"
 
 permissions:
-  contents: read
+  contents: write  # only used to save a draft release with the Windows zip
 
 jobs:
   test-and-build:
@@ -65,6 +65,16 @@ jobs:
           python -c "from kotobridge import _archive_native; print('Rust archive core:', _archive_native.IMPLEMENTATION)"
       - name: Build the VoxNexus translation engine
         run: python scripts/build_voxnexus.py
+      - name: Build the VoxNexus GPU engine (Vulkan)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = Join-Path $env:RUNNER_TEMP "vulkan_sdk.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe" -OutFile $installer
+          Start-Process $installer -ArgumentList "--accept-licenses --default-answer --confirm-command install" -Wait
+          $env:VULKAN_SDK = (Get-ChildItem C:/VulkanSDK | Sort-Object Name | Select-Object -Last 1).FullName
+          $env:PATH = "$env:VULKAN_SDK/Bin;$env:PATH"
+          python scripts/build_voxnexus.py --vulkan
       - name: Smoke test the VoxNexus engine with a tiny model
         shell: pwsh
         run: |
@@ -81,6 +91,7 @@ jobs:
           & $py build/voxnexus-src/convert_hf_to_gguf.py $tiny --outfile $gguf --outtype f32
           $env:PYTHONPATH = "src"
           python tests/smoke_voxnexus.py $gguf
+          "TINY_GGUF=$gguf" >> $env:GITHUB_ENV
       - name: Verify in-process Rust ZIP open and extraction
         shell: pwsh
         run: |
@@ -132,7 +143,7 @@ jobs:
           $env:KOTOBRIDGE_REQUIRE_RUST_ARCHIVE = "1"
           python -m pytest -q
       - name: Build KotoBridge desktop app
-        run: pyinstaller --noconfirm --clean --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" src/kotobridge/__main__.py
+        run: pyinstaller --noconfirm --clean --windowed --name KotoBridge --paths src --hidden-import kotobridge._archive_native --add-binary "src/kotobridge/_archive_native.pyd;kotobridge" --add-binary "src/kotobridge/engine_voxnexus/kotovox.dll;kotobridge/engine_voxnexus" --add-binary "src/kotobridge/engine_voxnexus/kotovox-vulkan.dll;kotobridge/engine_voxnexus" --collect-all keyring --collect-all llama_cpp --hidden-import jinja2.sandbox --add-data "src/kotobridge/data;kotobridge/data" src/kotobridge/__main__.py
       - name: Bundle native engine runtime inside the app
         shell: pwsh
         run: |
@@ -151,6 +162,12 @@ jobs:
           Copy-Item native/KotoBridge.EngineCore/UPSTREAM-LICENSE.txt dist/KotoBridge/licenses/ENGINECORE-UPSTREAM-LICENSE.txt -Force
           Copy-Item native/KotoBridge.EngineCore/UPSTREAM-NOTICE.md dist/KotoBridge/licenses/ENGINECORE-UPSTREAM-NOTICE.md -Force
           Copy-Item native/KotoBridge.EngineCore/Malie/MseLib/MSE-LICENSE.txt dist/KotoBridge/licenses/MALIE-MSE-LICENSE.txt -Force
+      - name: Check that the packaged app can load and run a model
+        shell: pwsh
+        run: |
+          $app = Start-Process dist/KotoBridge/KotoBridge.exe -ArgumentList "--selftest `"$env:TINY_GGUF`"" -PassThru
+          if (-not $app.WaitForExit(180000)) { $app.Kill(); throw "Packaged self-test hung" }
+          if ($app.ExitCode -ne 0) { throw "Packaged self-test failed with exit code $($app.ExitCode)" }
       - name: Package standalone Windows app
         shell: pwsh
         run: Compress-Archive -Path dist/KotoBridge/* -DestinationPath KotoBridge-windows-x64.zip
@@ -159,3 +176,9 @@ jobs:
           name: KotoBridge-windows-x64
           path: KotoBridge-windows-x64.zip
           if-no-files-found: error
+      - name: Save the zip as a draft release (visible only to the repository owner)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" KotoBridge-windows-x64.zip --draft --target "${{ github.sha }}" --title "KotoBridge build ${{ github.run_number }}" --notes "Windows x64. Unzip and run KotoBridge.exe."

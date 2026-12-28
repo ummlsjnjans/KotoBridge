@@ -1,4 +1,5 @@
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
+from kotobridge.voxnexus import VoxNexusTranslator
 
 
 def _text(value: str) -> bytes:
@@ -60,6 +62,26 @@ class LineModel:
     def translate_with_context(self, texts, contexts, source, target, glossary=None, style_notes=""):
         self.calls.extend(texts)
         return ["Hi"]
+
+
+def test_parallel_lines_keep_their_order():
+    class Parallel(LineModel):
+        workers = 3
+
+        def translate_with_context(self, texts, contexts, source, target, glossary=None, style_notes=""):
+            time.sleep(0.01 if texts[0] == "a0" else 0)
+            return [texts[0].upper()]
+
+    entries = [TranslationEntry.build(f"a{i}", "a.ks", [i], "Dialogue") for i in range(8)]
+    assert TranslationService(Parallel()).translate_entries(entries, "JA", "EN-US")[0] == 8
+    assert [entry.target for entry in entries] == [f"A{i}" for i in range(8)]
+
+
+@pytest.mark.parametrize("reply, expected", [("first\nsecond", "second"), ("merged", "alone")])
+def test_previous_line_is_used_only_when_the_output_keeps_two_lines(monkeypatch, reply, expected):
+    translator = VoxNexusTranslator("m.gguf", use_context=True)
+    monkeypatch.setattr(translator, "_one", lambda text, *_: reply if "\n" in text else "alone")
+    assert translator.translate_with_context(["x"], ["Before: y\nAfter: z"], "JA", "EN") == [expected]
 
 
 def test_repeated_lines_are_translated_once_and_progress_completes(tmp_path):
