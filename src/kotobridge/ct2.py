@@ -6,6 +6,8 @@ import os
 import threading
 from pathlib import Path
 
+from kotobridge.local_llm import chrf
+from kotobridge.vn_format import format_src
 from kotobridge.voxnexus import language_code, parallel_workers
 
 LANGUAGE_TAGS = {
@@ -15,6 +17,13 @@ LANGUAGE_TAGS = {
 _MAX_OUTPUT = 256
 _lock = threading.Lock()
 _loaded: tuple | None = None  # (key, translator, tokenizer, config, device)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def model_folder(path: str) -> Path | None:
@@ -43,12 +52,18 @@ class CT2Translator:
         self.folder, self.gpu_layers = folder, gpu_layers
         self.workers = workers or parallel_workers(os.cpu_count() or 1)
         self.device, self.tokens = "CPU", 0
+        # parity.json is written by the VN fine-tuning notebook; its models expect the notebook's input format
+        self.vn_format = (folder / "parity.json").is_file()
+        self.add_bos, self.use_mbr = True, False
+        if self.vn_format:
+            self.add_bos = _read_json(folder / "parity.json").get("add_bos") is not False
+            self.use_mbr = _read_json(folder / "winner.json").get("mbr", True)
         self._count_lock = threading.Lock()
 
     @property
     def cache_id(self) -> str:
         stat = (self.folder / "model.bin").stat()
-        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}"
+        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}"
 
     def load(self):
         global _loaded
@@ -90,18 +105,21 @@ class CT2Translator:
             if tokenizer.token_to_id(tag) is None:
                 raise RuntimeError(f"This model has no language tag {tag}.")
             tags.append(tag)
+        if self.vn_format and not text.startswith(("JA: ", "SPK:")):
+            text = format_src(text)
         # Same input as the reference engine: BOS <src> <tgt> text EOS, on a single line
         body = tokenizer.encode(text.replace("\r", " ").replace("\n", " "), add_special_tokens=False).tokens
-        tokens = [*tags, *body]
-        if not config.get("add_source_bos"):
+        tokens = [*tags, *body[-380:]]  # as in training: drop the oldest context first
+        if self.add_bos if self.vn_format else not config.get("add_source_bos"):
             tokens.insert(0, config.get("bos_token") or "<bos>")
-        if not config.get("add_source_eos"):
+        if self.vn_format or not config.get("add_source_eos"):
             tokens.append(config.get("eos_token") or "<eos>")
         return tokens
 
     def translate_many(self, texts, source_language, target_language, glossary=None, beam: int = 0) -> list[str | None]:
         """Translate a batch in one call, which is far faster than one line at a time. None marks a bad result."""
-        terms = sorted((glossary or {}).items(), key=lambda item: -len(item[0]))
+        # the fine-tune reads the glossary from its own input line; other models get names substituted
+        terms = [] if self.vn_format else sorted((glossary or {}).items(), key=lambda item: -len(item[0]))
         batch = []
         for text in texts:
             for term, replacement in terms:
@@ -110,18 +128,40 @@ class CT2Translator:
         if not batch:
             return []
         model, tokenizer, _ = self.load()
+        options = {"beam_size": beam or self.beam}
+        if self.vn_format:  # the notebook's decoding: 4 candidates, then glossary hits and consensus
+            width = max(beam, 4)
+            options = {"beam_size": width, "num_hypotheses": 4, "length_penalty": 1.1}
         results = model.translate_batch(
-            batch, beam_size=beam or self.beam, max_decoding_length=_MAX_OUTPUT,
-            max_batch_size=1024, batch_type="tokens")
+            batch, max_decoding_length=_MAX_OUTPUT, max_batch_size=1024, batch_type="tokens", **options)
         outputs = []
-        for result in results:
-            produced = result.hypotheses[0]
-            with self._count_lock:
-                self.tokens += len(produced)
-            ids = [tokenizer.token_to_id(token) for token in produced]
-            output = tokenizer.decode([i for i in ids if i is not None], skip_special_tokens=True).strip()
-            outputs.append(output if output and len(produced) < _MAX_OUTPUT else None)
+        for text, result in zip(texts, results):
+            candidates = []
+            for produced in result.hypotheses:
+                with self._count_lock:
+                    self.tokens += len(produced)
+                ids = [tokenizer.token_to_id(token) for token in produced]
+                output = tokenizer.decode([i for i in ids if i is not None], skip_special_tokens=True).strip()
+                if output and len(produced) < _MAX_OUTPUT:
+                    candidates.append(output)
+            outputs.append(self._choose(text, candidates, glossary or {}) if candidates else None)
         return outputs
+
+    def _choose(self, text: str, candidates: list[str], glossary: dict[str, str]) -> str:
+        if not self.vn_format:
+            return candidates[0]
+        japanese = text.rsplit("JA:", 1)[-1]
+        wanted = [english.lower() for term, english in glossary.items() if term in japanese]
+
+        def hits(candidate):
+            return sum(name in candidate.lower() for name in wanted)
+
+        best = max(map(hits, candidates))
+        top = [c for c in candidates if hits(c) == best]
+        unique = list(dict.fromkeys(top))
+        if not self.use_mbr or len(unique) < 3:
+            return top[0]
+        return max(unique, key=lambda one: sum(chrf(one, other) for other in top if other != one))
 
     def _one(self, text: str, source: str, target: str) -> str:
         output = self.translate_many([text], source, target)[0]

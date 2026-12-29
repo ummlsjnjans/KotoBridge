@@ -76,7 +76,8 @@ class TranslationWorker(QRunnable):
         try:
             progress = lambda done, total: self.signals.progress.emit(done, total)  # noqa: E731
             if self.fix is not None:
-                self.signals.finished.emit(self.service.improve(self.fix, self.source, self.target, progress))
+                self.signals.finished.emit(
+                    self.service.improve(self.fix, self.source, self.target, progress, entries=self.entries))
                 return
             result = self.service.translate_entries(
                 self.entries, self.source, self.target,
@@ -461,6 +462,7 @@ class MainWindow(QMainWindow):
         self.more_menu = QMenu(self)
         for label, callback in (
             ("Import translations (.kbpatch)", self.import_patch),
+            ("Translate everything again…", self.retranslate_all),
             ("Inspect archive formats…", self.inspect_archives_dialog),
             ("Browse archive contents…", self.browse_archive_contents_dialog),
             ("Edit glossary and style guide…", self.edit_glossary),
@@ -2221,6 +2223,23 @@ class MainWindow(QMainWindow):
         self._problem_cache.clear()
         self._refresh_table()
         self._save_project_quietly()
+
+    def retranslate_all(self):
+        """Throw away machine translations (not hand edits) so they can be done again."""
+        if not self.project or self._worker:
+            return
+        machine = [entry for entry in self.project.entries if entry.target and entry.status != "edited"]
+        answer = QMessageBox.question(
+            self, "Translate everything again",
+            f"Remove {len(machine):,} machine translations and translate them again? Lines you edited are kept.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        for entry in machine:
+            entry.target, entry.status = "", "untranslated"
+        self._problem_cache.clear()
+        self._refresh_table()
+        self._save_project_quietly()
+        self.translate_missing()
 
     def check_and_fix(self):
         if not self.project or self._worker:

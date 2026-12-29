@@ -13,20 +13,20 @@ _PUNCTUATION = str.maketrans({"…": "...", "‥": "..", "！": "!", "？": "?",
 _TAGS = re.compile(f"({PROTECTED_RE.pattern})")
 
 
-def translate_line(text: str, target_language: str, translate: Callable[[str], str]) -> str:
+def translate_line(text: str, target_language: str, translate: Callable[[str], str], quotes: bool = True) -> str:
     """Translate the words in a line; tags, wrapping quotes and punctuation-only pieces are handled here."""
     parts = _TAGS.split(text)
-    return "".join(part if index % 2 else _piece(part, target_language, translate) for index, part in enumerate(parts))
+    return "".join(part if index % 2 else _piece(part, target_language, translate, quotes) for index, part in enumerate(parts))
 
 
-def _piece(text: str, target_language: str, translate: Callable[[str], str]) -> str:
+def _piece(text: str, target_language: str, translate: Callable[[str], str], quotes: bool) -> str:
     core = text.strip()
     if not core:
         return text
     head, tail = text[:len(text) - len(text.lstrip())], text[len(text.rstrip()):]
     english = target_language.upper().startswith("EN")
     opening = closing = ""
-    for (left, right), (new_left, new_right) in _QUOTES.items():
+    for (left, right), (new_left, new_right) in (_QUOTES.items() if quotes else ()):
         starts, ends = core.startswith(left), core.endswith(right)
         # only strip a quote that wraps the piece (or was split from its partner by a tag)
         if starts and core.count(left) == 1 and (ends or right not in core):

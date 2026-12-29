@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import csv
 import time
+
+import requests
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QThread, Signal
+from PySide6.QtCore import Qt, QSettings, QThread, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from kotobridge.bench import SAMPLES, load_pairs
+from kotobridge.vntl import download, model_input
 from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
 from kotobridge.local_llm import GGUFTranslator, chrf
@@ -63,7 +67,7 @@ class LocalModelDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Local model · test and benchmark")
         self.resize(900, 600)
-        self.job, self.pairs, self.stats = None, list(SAMPLES), []
+        self.job, self.pairs, self.stats, self.prefixes = None, list(SAMPLES), [], []
         s = settings()
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -101,7 +105,7 @@ class LocalModelDialog(QDialog):
         layout.addLayout(buttons)
         self.actions = []
         for label, slot in (("Test line", self.test), ("Run benchmark", self.benchmark),
-                            ("Load benchmark file…", self.load_file), ("Export CSV…", self.export),
+                            ("Load benchmark file…", self.load_file), ("VNTL benchmark", self.vntl), ("Export CSV…", self.export),
                             ("Stop", self.stop), ("Save and close", self.accept)):
             button = QPushButton(label)
             button.setAutoDefault(False)
@@ -137,11 +141,26 @@ class LocalModelDialog(QDialog):
             s.setValue(f"gguf/{key}", value)
 
     def test(self):
+        self.prefixes = []
         if self.line.text().strip():
             self.start([(self.line.text().strip(), "")])
 
     def benchmark(self):
+        self.prefixes = []
         self.start(self.pairs)
+
+    def vntl(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            rows = download(Path.home() / ".kotobridge" / "vntl-lines.json")
+            inputs = [model_input(row["prompt"]) for row in rows]
+        except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+            QMessageBox.warning(self, "VNTL benchmark", f"Could not get the VNTL lines: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.prefixes = [prefix for _, prefix in inputs]
+        self.start([(source, row["expected"]) for (source, _), row in zip(inputs, rows)])
 
     def start(self, pairs):
         self.save()
@@ -167,6 +186,8 @@ class LocalModelDialog(QDialog):
         self.job.start()
 
     def show_row(self, i, output, seconds, tokens):
+        if self.prefixes:
+            output = self.prefixes[i] + output
         reference = self.table.item(i, 2).text()
         score = chrf(output, reference) if reference else None
         for column, value in ((1, output), (3, f"{seconds:.2f}"), (4, "" if score is None else f"{score:.1f}")):

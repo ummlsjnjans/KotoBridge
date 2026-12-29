@@ -8,6 +8,7 @@ from kotobridge.models import TranslationEntry
 from kotobridge.placeholders import protect_placeholders
 from kotobridge.providers import Translator
 from kotobridge.quality import check
+from kotobridge.vn_scenes import translate_scenes
 from kotobridge.vn_text import translate_line
 
 
@@ -147,8 +148,52 @@ class TranslationService:
                 progress(finished, len(pending))
         return translated
 
-    def improve(self, flagged, source_language, target_language, progress=None) -> tuple[int, int]:
+    def _translate_vn(self, entries, pending, source_language, target_language, progress) -> int:
+        """The VN fine-tune reads the previous English lines, so lines are filled in story order."""
+        translated = finished = 0
+
+        def finish(index, target):
+            nonlocal translated, finished
+            entry = entries[index]
+            finished += 1
+            if target is None:
+                entry.status = "failed"
+            else:
+                entry.target = target
+                entry.status = "translated" if target.strip() else "untranslated"
+                if self.memory and target.strip():
+                    self.memory.put(entry.source, target, source_language, target_language,
+                                    self._memory_context(entry, self._context_window(entries, index)))
+                translated += 1
+            if progress:
+                progress(finished, len(pending))
+
+        translate_scenes(entries, [index for index, _ in pending], self.translator, self.glossary,
+                         source_language, target_language, self.cancel, finish)
+        return translated
+
+    def improve(self, flagged, source_language, target_language, progress=None, entries=None) -> tuple[int, int]:
         """Translate flagged lines again with a wider search; keep a new result only if it has fewer problems."""
+        if getattr(self.translator, "vn_format", False) and entries is not None:
+            improved = finished = 0
+            positions = {id(entry): index for index, entry in enumerate(entries)}
+
+            def finish(index, new):
+                nonlocal improved, finished
+                entry = entries[index]
+                finished += 1
+                if new and entry.status != "edited":
+                    before = check(entry.source, entry.target, self.glossary, target_language)
+                    if len(check(entry.source, new, self.glossary, target_language)) < len(before):
+                        entry.target, entry.status = new, "translated"
+                        improved += 1
+                if progress:
+                    progress(finished, len(flagged))
+
+            translate_scenes(entries, sorted(positions[id(e)] for e in flagged), self.translator, self.glossary,
+                             source_language, target_language, self.cancel, finish, beam=8)
+            return improved, finished
+
         translator, improved, finished = self.translator, 0, 0
         for start in range(0, len(flagged), translator.batch_size):
             if self.cancel.is_set():
@@ -201,8 +246,13 @@ class TranslationService:
                 pending.append((index, entry))
 
         if getattr(self.translator, "line_based", False):
-            batched = hasattr(self.translator, "translate_many")
-            count = (self._translate_batched if batched else self._translate_lines)(entries, pending, source_language, target_language, progress)
+            if getattr(self.translator, "vn_format", False):
+                run = self._translate_vn
+            elif hasattr(self.translator, "translate_many"):
+                run = self._translate_batched
+            else:
+                run = self._translate_lines
+            count = run(entries, pending, source_language, target_language, progress)
             return count, cache_hits
 
         translated_count = 0
