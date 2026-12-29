@@ -5,6 +5,7 @@ import re
 from typing import Callable
 
 from kotobridge.placeholders import PROTECTED_RE
+from kotobridge.quality import sound_effect
 
 _QUOTES = {("「", "」"): ("“", "”"), ("『", "』"): ("‘", "’"), ("（", "）"): ("(", ")")}
 _PUNCTUATION = str.maketrans({"…": "...", "‥": "..", "！": "!", "？": "?", "。": ".", "、": ",", "　": " ",
@@ -34,6 +35,8 @@ def _piece(text: str, target_language: str, translate: Callable[[str], str]) -> 
             closing, core = new_right if english else right, core[:-1]
     if not any(char.isalnum() for char in core):
         core = core.translate(_PUNCTUATION) if english else core
+    elif english and sound_effect(core):
+        core = sound_effect(core)
     else:
         core = translate(core)
     return f"{head}{opening}{core}{closing}{tail}"

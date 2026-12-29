@@ -87,7 +87,11 @@ class Project:
         )
 
     def save(self, path: Path) -> None:
-        payload: dict[str, Any] = {
+        self.write(path, self.payload())
+
+    def payload(self) -> dict[str, Any]:
+        """A snapshot that is safe to write from another thread."""
+        return {
             "schema_version": 1,
             "game_folder": str(self.game_folder),
             "engine_id": self.engine_id,
@@ -96,13 +100,16 @@ class Project:
             "source_language": self.source_language,
             "target_language": self.target_language,
             "source_file": str(self.source_file) if self.source_file else None,
-            "glossary": self.glossary,
+            "glossary": dict(self.glossary),
             "style_notes": self.style_notes,
-            "entries": [entry.to_dict() for entry in self.entries],
+            "entries": [dict(vars(entry)) for entry in self.entries],
         }
+
+    @staticmethod
+    def write(path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
         os.replace(temporary, path)  # a crash mid-save must not destroy the project
 
     @classmethod
