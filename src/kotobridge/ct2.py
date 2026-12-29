@@ -147,6 +147,19 @@ class CT2Translator:
             outputs.append(self._choose(text, candidates, glossary or {}) if candidates else None)
         return outputs
 
+    def alternatives(self, texts, source_language, target_language, glossary=None) -> list[list[str]]:
+        """Several readings of each input, best first, for the review screen."""
+        model, tokenizer, _ = self.load()
+        results = model.translate_batch(
+            [self._tokens(text, source_language, target_language) for text in texts],
+            beam_size=8, num_hypotheses=4, length_penalty=1.1, max_decoding_length=_MAX_OUTPUT)
+        out = []
+        for result in results:
+            readings = [tokenizer.decode([i for i in map(tokenizer.token_to_id, h) if i is not None],
+                                         skip_special_tokens=True).strip() for h in result.hypotheses]
+            out.append(list(dict.fromkeys(r for r in readings if r)))
+        return out
+
     def _choose(self, text: str, candidates: list[str], glossary: dict[str, str]) -> str:
         if not self.vn_format:
             return candidates[0]

@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from kotobridge.placeholders import PROTECTED_RE
+from kotobridge.segments import readable, strip_ruby
 
 _JAPANESE = re.compile(r"[\u3041-\u30fa\u4e00-\u9fff]")
 _LOOP = re.compile(r"\b(\w+(?:\s+\w+){0,3}?)(?:\W+\1\b){3,}", re.IGNORECASE)
@@ -37,11 +38,12 @@ def check(source: str, target: str, glossary: dict[str, str] | None = None, targ
         return []
     problems = []
     english = target_language.upper().startswith("EN")
+    source = strip_ruby(source)
     source_tags, target_tags = PROTECTED_RE.findall(source), PROTECTED_RE.findall(target)
     if sorted(source_tags) != sorted(target_tags):
         problems.append("game tags differ")
-    plain_source = unicodedata.normalize("NFKC", PROTECTED_RE.sub("", source))
-    plain_target = unicodedata.normalize("NFKC", PROTECTED_RE.sub("", target))
+    plain_source = unicodedata.normalize("NFKC", PROTECTED_RE.sub("", readable(source)))
+    plain_target = unicodedata.normalize("NFKC", PROTECTED_RE.sub("", readable(target)))
     if english and _JAPANESE.search(plain_target):
         problems.append("Japanese left in the translation")
     words = sum(c.isalnum() for c in plain_source)

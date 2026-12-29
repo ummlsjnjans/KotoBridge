@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QTimer
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
+    QPlainTextEdit, QStyledItemDelegate,
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QProgressBar, QTableWidget, QInputDialog,
     QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView, QAbstractItemView,
@@ -19,6 +20,9 @@ from PySide6.QtWidgets import (
 
 from kotobridge.memory import TranslationMemory
 from kotobridge.quality import check
+from kotobridge.review import ReviewDialog
+from kotobridge.segments import readable
+from kotobridge.theme import QSS
 from kotobridge.project import Project
 from kotobridge.engines.native_engine import AmbiguousEngineError, ENGINE_DEFINITIONS
 from kotobridge.engines import detect_engine
@@ -129,6 +133,15 @@ class ArchiveExtractWorker(QRunnable):
             )
         except Exception as exc:
             self.signals.failed.emit(str(exc))
+
+
+class ScriptDelegate(QStyledItemDelegate):
+    """Shows script text without codes, at most three lines. Editing still shows the exact text."""
+
+    def displayText(self, value, locale):
+        lines = readable(str(value)).splitlines()
+        text = "  ".join(lines)
+        return text if len(text) <= 160 else text[:159] + "…"
 
 
 class MainWindow(QMainWindow):
@@ -344,6 +357,10 @@ class MainWindow(QMainWindow):
         self.names_button.setObjectName("navButton")
         self.names_button.clicked.connect(self.edit_names)
         nav_layout.addWidget(self.names_button)
+        self.review_button = QPushButton("Review")
+        self.review_button.setObjectName("navButton")
+        self.review_button.clicked.connect(self.review)
+        nav_layout.addWidget(self.review_button)
         self.saved_label = QLabel("Autosave on")
         self.saved_label.setObjectName("muted")
         nav_layout.addWidget(self.saved_label)
@@ -390,7 +407,7 @@ class MainWindow(QMainWindow):
         self.provider = QComboBox()
         self.provider.addItem("DeepL API", "deepl")
         self.provider.addItem("Local model", "local")
-        if local_settings().value("gguf/path", ""):
+        if local_settings().value("gguf/path", "") or local_settings().value("server/model", ""):
             self.provider.setCurrentIndex(1)  # someone who chose a model wants to use it
         self.provider.setMinimumWidth(125)
         self.provider.setMaximumWidth(155)
@@ -418,7 +435,7 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.provider)
         controls.addWidget(self.api_key, 1)
         controls.addWidget(self.save_key_button)
-        model_button = QPushButton("Local model / Test")
+        model_button = QPushButton("Model settings")
         model_button.setObjectName("toolbarButton")
         model_button.clicked.connect(lambda: LocalModelDialog(self).exec())
         controls.addWidget(model_button)
@@ -610,20 +627,23 @@ class MainWindow(QMainWindow):
         self.table.setWordWrap(True)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
+        self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(False)
         self.table.itemChanged.connect(self._table_edited)
         self._rows: list[int] = []
         self.table.verticalScrollBar().valueChanged.connect(self._fill_visible)
         self.table.currentCellChanged.connect(lambda row, *_: self._show_detail(row))
+        self._delegate = ScriptDelegate(self.table)
+        self.table.setItemDelegateForColumn(3, self._delegate)
+        self.table.setItemDelegateForColumn(4, self._delegate)
+        self.table.verticalHeader().setDefaultSectionSize(68)
+        self.table.setShowGrid(False)
         text_layout.addWidget(self.table, 1)
-        self.detail = QLabel("Select a line to read all of it.")
+        self.detail = QPlainTextEdit(readOnly=True)
+        self.detail.setPlaceholderText("Select a line to read all of it.")
         self.detail.setObjectName("detailPanel")
-        self.detail.setWordWrap(True)
-        self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.detail.setMinimumHeight(78)
+        self.detail.setFixedHeight(150)
         text_layout.addWidget(self.detail)
 
         editor.addWidget(text_panel)
@@ -641,97 +661,7 @@ class MainWindow(QMainWindow):
         self._update_provider_controls()
 
     def _style(self):
-        self.setStyleSheet("""
-            QMainWindow, QWidget { background: #ffffff; color: #252630; font-family: "Segoe UI", "Arial"; font-size: 8.5pt; }
-            #projectsPage, #editorPage { background: #ffffff; }
-            #appTitleBar { background: #161616; border: 0; }
-            #appTitle { color: #ffffff; font-size: 8pt; font-weight: 600; }
-            #globalNav { background: #ffffff; border-bottom: 1px solid #e4e4e4; }
-            #appMark { background: transparent; color: transparent; border: 3px solid #5b4bff; border-radius: 17px; }
-            #brandTitle { color: #282832; font-size: 10pt; font-weight: 750; }
-            #navCurrent { color: #27272d; background: #f3f3f3; border: 0; border-radius: 8px; padding: 8px 13px; font-size: 8.5pt; font-weight: 600; }
-            #navButton { background: transparent; border: 0; color: #6b6b6b; padding: 8px 13px; font-weight: 500; }
-            #navButton:hover { color: #262631; background: #f5f5f5; }
-            #freePill { color: #282832; background: #ffffff; border: 1px solid #e4e4e4; border-radius: 12px; padding: 4px 12px; font-size: 7.5pt; font-weight: 700; }
-            #pageHeading { color: #242430; font-size: 18pt; font-weight: 650; }
-            #pageSubtitle { color: #777777; font-size: 9pt; }
-            #projectHeading { color: #292936; font-size: 12.5pt; font-weight: 700; }
-            #muted, #footerText { color: #858a97; }
-            #footerText { font-size: 7.5pt; }
-            #sectionTitle { color: #30303d; font-size: 9.5pt; font-weight: 700; }
-            #sectionHeading { color: #8a8d98; font-size: 7.5pt; font-weight: 750; letter-spacing: 1px; }
-            #recentPanel { background: #ffffff; border: 1px solid #e7e8ee; border-radius: 7px; }
-            #recentProjects { background: transparent; border: 0; outline: 0; color: #2c2d37; }
-            #recentProjects::item { background: #ffffff; border: 1px solid #e8e9ee; border-radius: 5px; padding: 12px 13px; margin: 2px 1px; }
-            #recentProjects::item:hover { border-color: #c7c7e8; background: #fafaff; }
-            #recentProjects::item:selected { border-color: #aaa8ee; background: #f4f3ff; color: #33318d; }
-            #emptyState { color: #777777; background: #ffffff; border: 1px solid #e4e4e4; border-radius: 9px; padding: 44px 24px; min-height: 150px; }
-            #projectHeader, #toolbarPanel, #tabBar, #progressStrip { background: #ffffff; border-bottom: 1px solid #e9eaf0; }
-            #engineBadge { color: #3b8b72; background: #e9f8f2; border: 1px solid #c9ecdf; border-radius: 10px; padding: 4px 9px; font-size: 8pt; font-weight: 650; }
-            #activeTab { color: #514fd1; font-weight: 700; padding: 9px 4px 7px; border-bottom: 2px solid #5b58d6; }
-            #fieldLabel { color: #747987; font-size: 7.5pt; font-weight: 600; }
-            QPushButton { background: #ffffff; color: #424451; border: 1px solid #e0e1e8; border-radius: 8px; padding: 8px 13px; min-height: 18px; font-weight: 550; }
-            QPushButton:hover { background: #f8f8fb; border-color: #c9cad5; }
-            QPushButton:pressed { background: #efeff5; }
-            QPushButton:disabled { color: #b4b5bf; background: #f6f6f8; border-color: #ededf1; }
-            #primaryButton { background: #292934; color: #ffffff; border: 1px solid #292934; padding: 7px 12px; font-weight: 650; }
-            #primaryButton:hover { background: #424250; border-color: #424250; }
-            #secondaryButton, #toolbarButton, #textButton { background: #ffffff; color: #424451; }
-            #textButton { border: 0; background: transparent; color: #777777; padding: 5px 8px; }
-            #textButton:hover { color: #292934; background: #f5f5f5; }
-            #dialogHeading { color: #242430; font-size: 14pt; font-weight: 650; }
-            #dialogLabel { color: #666666; font-size: 9pt; margin-top: 6px; }
-            #dialogNote { color: #777777; font-size: 8.5pt; }
-            #closeButton { border: 0; background: transparent; color: #777777; font-size: 12pt; padding: 4px 8px; }
-            #toolbarButton { padding: 6px 10px; }
-            #secondaryButton:hover, #toolbarButton:hover { background: #f7f7fa; }
-            #filterButton { border-color: transparent; background: transparent; color: #888c98; padding: 4px 6px; min-height: 14px; font-weight: 500; }
-            #filterButton:hover { background: #f6f6fa; color: #5455b8; }
-            #filterButton:checked { color: #5553ce; background: #f0efff; border-color: #e4e3ff; }
-            #textToolButton { border: 0; background: transparent; color: #777b88; padding: 4px 6px; min-height: 14px; font-size: 7.7pt; }
-            #textToolButton:hover { color: #514fd1; background: #f5f4ff; }
-            QComboBox, QLineEdit { background: #ffffff; color: #30313c; border: 1px solid #e0e1e8; border-radius: 5px; padding: 5px 7px; min-height: 18px; }
-            QComboBox:hover, QLineEdit:focus { border-color: #aaa9d9; }
-            QComboBox QAbstractItemView { background: #ffffff; color: #30313c; selection-background-color: #eeedff; selection-color: #313087; }
-            #filePanel { background: #ffffff; border-right: 1px solid #e6e7ed; }
-            #fileTree { background: #ffffff; color: #3a3b47; border: 0; outline: 0; padding: 2px 5px 8px; }
-            #fileTree::item { padding: 5px 4px; border-radius: 4px; }
-            #fileTree::item:hover { background: #f8f8fc; }
-            #fileTree::item:selected { color: #4f4dc0; background: #f1f0ff; }
-            #treeProgressText { color: #8a8d99; font-size: 7pt; }
-            QProgressBar#treeProgressBar { background: #ededef; border: 0; border-radius: 2px; min-height: 5px; max-height: 5px; }
-            QProgressBar#treeProgressBar::chunk { background: #48c79f; border-radius: 2px; }
-            #textPanel { background: #ffffff; }
-            #translationTable { background: #ffffff; alternate-background-color: #ffffff; color: #31323d; border: 0; gridline-color: #f0f0f3; selection-background-color: #f3f2ff; selection-color: #313087; outline: 0; }
-            #translationTable::item { padding: 9px 8px; border-bottom: 1px solid #eeeef2; }
-            #translationTable::item:selected { background: #f0efff; color: #303087; }
-            QHeaderView::section { background: #ffffff; color: #9295a0; border: 0; border-bottom: 1px solid #e8e8ee; padding: 8px 7px; font-size: 7.3pt; font-weight: 700; }
-            QSplitter::handle { background: #e8e8ed; }
-            QProgressBar { background: #ededf2; border: 0; border-radius: 2px; min-height: 4px; max-height: 4px; color: transparent; }
-            QProgressBar::chunk { background: #42c59b; border-radius: 2px; }
-            QMenu { background: #ffffff; color: #30313c; border: 1px solid #e0e1e8; padding: 5px; }
-            QMenu::item { padding: 7px 22px 7px 12px; border-radius: 4px; }
-            QMenu::item:selected { background: #f0efff; color: #403eb5; }
-            QWidget { font-size: 9.5pt; }
-            #projectsPage, #editorPage, QMainWindow { background: #f6f7fb; }
-            #globalNav, #projectHeader, #toolbarPanel, #tabBar, #progressStrip { background: #ffffff; border-bottom: 1px solid #e6e8f0; }
-            #brandTitle { font-size: 12pt; color: #1f2033; }
-            #appMark { background: #5b50e6; color: #ffffff; border: 0; border-radius: 8px; font-weight: 800; }
-            #projectHeading { font-size: 14pt; }
-            #primaryButton { background: #5b50e6; border: 1px solid #5b50e6; color: #ffffff; padding: 8px 18px; }
-            #primaryButton:hover { background: #4a40cf; border-color: #4a40cf; }
-            #primaryButton:disabled { background: #c9c6f4; border-color: #c9c6f4; }
-            #filterButton { border-radius: 14px; padding: 5px 11px; }
-            #filterButton:checked { background: #5b50e6; color: #ffffff; border-color: #5b50e6; }
-            #filePanel { background: #fbfbfe; }
-            #fileTree { background: #fbfbfe; }
-            #fileTree::item { padding: 6px 4px; }
-            #translationTable { alternate-background-color: #fafbff; }
-            #translationTable::item:hover { background: #f4f4ff; }
-            #detailPanel { background: #f8f8fe; border-top: 1px solid #e3e3f3; padding: 10px 14px; font-size: 10.5pt; color: #262738; }
-            QProgressBar { min-height: 8px; max-height: 8px; border-radius: 4px; }
-            QProgressBar::chunk { background: #5b50e6; border-radius: 4px; }
-        """)
+        self.setStyleSheet(QSS)
 
     def _show_projects_page(self):
         self.stack.setCurrentWidget(self.projects_page)
@@ -1594,7 +1524,7 @@ class MainWindow(QMainWindow):
         self.provider.setToolTip(
             "DeepL API; usage is checked before Developer-key requests."
             if use_deepl else
-            "Runs your GGUF model on this PC."
+            "Runs a model on this PC."
         )
 
     def choose_folder(self):
@@ -1919,7 +1849,7 @@ class MainWindow(QMainWindow):
             item.setToolTip(0, f"{label}: {done:,} of {total:,} translated")
             item.setExpanded(expanded)
             nodes[key] = item
-            item.setForeground(0, QColor("#5553c7") if total and done == total else QColor("#42434f"))
+            item.setForeground(0, QColor("#b3a9ff") if total and done == total else QColor("#c9cbd8"))
 
             item.setText(1, f"{done * 100 // total}%" if total else "—")
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2042,13 +1972,10 @@ class MainWindow(QMainWindow):
         problems = self._problems(entry)
         if problems:
             self.table.item(row, 1).setText("⚠ check")
-            self.table.item(row, 1).setForeground(QColor("#a2410f"))
-            self.table.item(row, 1).setBackground(QColor("#fdeee4"))
+            self.table.item(row, 1).setForeground(QColor("#f0b35a"))
+            self.table.item(row, 1).setBackground(QColor("#332717"))
         self.table.item(row, 4).setToolTip(
             "\n".join(problems) if problems else "Double-click to edit. Changes are saved automatically.")
-        self.table.resizeRowToContents(row)
-        if self.table.rowHeight(row) < 48:
-            self.table.setRowHeight(row, 48)
 
     def go_to_line(self):
         if not self.project or not self.project.entries:
@@ -2144,10 +2071,11 @@ class MainWindow(QMainWindow):
         if not self.project or not 0 <= row < len(self._rows):
             return
         entry = self.project.entries[self._rows[row]]
-        lines = [entry.source, entry.target or "(not translated)", f"{entry.file}   {entry.context}"]
+        lines = [readable(entry.source), "", readable(entry.target) or "(not translated)", "",
+                 f"{entry.file}   {entry.context}"]
         if self._problems(entry):
             lines.append("⚠ " + " · ".join(self._problems(entry)))
-        self.detail.setText("\n".join(lines))
+        self.detail.setPlainText("\n".join(lines))
 
     def _speaker_names(self) -> list[str]:
         names = {}
@@ -2240,6 +2168,24 @@ class MainWindow(QMainWindow):
         self._refresh_table()
         self._save_project_quietly()
         self.translate_missing()
+
+    def review(self):
+        """Go through flagged lines, or every translated line from the selected one."""
+        if not self.project or self._worker:
+            return
+        entries = self.project.entries
+        queue = [i for i, entry in enumerate(entries) if self._problems(entry) or entry.status == "failed"]
+        row = self.table.currentRow()
+        if row >= 0 and row < len(self._rows):
+            selected = self._rows[row]
+            queue = [selected] + [i for i in queue if i > selected] + [i for i in queue if i < selected]
+        queue = queue or [i for i, entry in enumerate(entries) if entry.target.strip()]
+        if not queue:
+            self.status.setText("Nothing to review yet. Translate first.")
+            return
+        ReviewDialog(self, queue).exec()
+        self._problem_cache.clear()
+        self._refresh_table()
 
     def check_and_fix(self):
         if not self.project or self._worker:

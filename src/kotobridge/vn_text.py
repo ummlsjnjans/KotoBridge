@@ -1,21 +1,19 @@
 """Visual-novel line handling for local models: keep quotes and game tags away from the model."""
 from __future__ import annotations
 
-import re
 from typing import Callable
 
-from kotobridge.placeholders import PROTECTED_RE
+from kotobridge.segments import split_parts
 from kotobridge.quality import sound_effect
 
 _QUOTES = {("「", "」"): ("“", "”"), ("『", "』"): ("‘", "’"), ("（", "）"): ("(", ")")}
 _PUNCTUATION = str.maketrans({"…": "...", "‥": "..", "！": "!", "？": "?", "。": ".", "、": ",", "　": " ",
                               "～": "~", "―": "—"})
-_TAGS = re.compile(f"({PROTECTED_RE.pattern})")
 
 
 def translate_line(text: str, target_language: str, translate: Callable[[str], str], quotes: bool = True) -> str:
     """Translate the words in a line; tags, wrapping quotes and punctuation-only pieces are handled here."""
-    parts = _TAGS.split(text)
+    parts = split_parts(text)
     return "".join(part if index % 2 else _piece(part, target_language, translate, quotes) for index, part in enumerate(parts))
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — Script blocks, review screen, any model, new look
+
+- Fixed: long script blocks were sent as one input and cut off. Each message is now translated on its own; furigana is dropped, control codes kept.
+- Fixed: other GGUF models crashed with 0xc000001d (the build used CPU instructions many PCs lack).
+- Review screen with up to four alternative translations.
+- Ollama / LM Studio models.
+- Dark theme, fixed-height rows.
+
 ## 0.7.0 — Your model, fed the way it was trained
 
 - VN fine-tunes (a folder with `parity.json`) get the notebook's input: speaker, previous five English lines and glossary, with 4-candidate beam search. Before this they got bare Japanese.
