@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from kotobridge.bench import SAMPLES
+from kotobridge.bench import SAMPLES, load_pairs
 from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
 from kotobridge.local_llm import GGUFTranslator, chrf
@@ -91,6 +91,9 @@ class LocalModelDialog(QDialog):
         for label, widget in (("Prompt format", self.style), ("Context size", self.ctx),
                               ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
+        self.form = form
+        self.path.textChanged.connect(self.show_relevant)
+        self.show_relevant()
         self.line = QLineEdit()
         self.line.setPlaceholderText("Type a Japanese line, then press Test line")
         layout.addWidget(self.line)
@@ -111,6 +114,16 @@ class LocalModelDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setWordWrap(True)
         layout.addWidget(self.table)
+
+    def show_relevant(self, *_):
+        """Prompt settings only apply to ordinary (llama.cpp) GGUF models."""
+        path = self.path.text().strip()
+        try:
+            plain = not path or (not model_folder(path) and engine_for(path) == "llama")
+        except (RuntimeError, OSError):
+            plain = False
+        for widget in (self.style, self.ctx, self.temp):
+            self.form.setRowVisible(widget, plain)
 
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose model", "", "Models (*.gguf model.bin)")
@@ -167,16 +180,17 @@ class LocalModelDialog(QDialog):
                             f"{sum(x[1] for x in self.stats) / max(total, 1e-9):.1f} tok/s{average}")
 
     def load_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Japanese<TAB>English per line", "", "Text (*.tsv *.txt)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Benchmark lines (Japanese and English)", "", "Benchmark files (*.tsv *.txt *.jsonl)")
         if not path:
             return
         try:
-            rows = [r.split("\t") for r in Path(path).read_text(encoding="utf-8-sig").splitlines() if r.strip()]
-        except (OSError, UnicodeError) as exc:
+            pairs = load_pairs(path)
+        except (OSError, UnicodeError, ValueError) as exc:
             QMessageBox.warning(self, "Benchmark file", str(exc))
             return
-        if rows:
-            self.pairs = [(r[0], r[1] if len(r) > 1 else "") for r in rows]
+        if pairs:
+            self.pairs = pairs
             self.benchmark()
 
     def export(self):

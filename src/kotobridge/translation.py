@@ -7,6 +7,7 @@ from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
 from kotobridge.placeholders import protect_placeholders
 from kotobridge.providers import Translator
+from kotobridge.quality import check
 from kotobridge.vn_text import translate_line
 
 
@@ -103,6 +104,82 @@ class TranslationService:
                         progress(finished, len(pending))
         return translated
 
+    def _translate_batched(self, entries, pending, source_language, target_language, progress) -> int:
+        """For engines that take many sentences at once: gather the pieces of a group of lines, then fill them in."""
+        translator = self.translator
+        done: dict[str, str] = {}
+        translated = finished = 0
+        for start in range(0, len(pending), translator.batch_size):
+            if self.cancel.is_set():
+                break
+            group = pending[start:start + translator.batch_size]
+            pieces: dict[str, None] = {}
+
+            def collect(text):
+                pieces[text] = None
+                return text
+
+            for _, entry in group:
+                if entry.source not in done:
+                    translate_line(entry.source, target_language, collect)
+            results = dict(zip(pieces, translator.translate_many(
+                list(pieces), source_language, target_language, glossary=self.glossary)))
+
+            def lookup(text):
+                if results[text] is None:
+                    raise ValueError("empty or cut-off translation")
+                return results[text]
+
+            for index, entry in group:
+                try:
+                    target = done.get(entry.source) or translate_line(entry.source, target_language, lookup)
+                except ValueError:
+                    entry.status = "failed"
+                else:
+                    done[entry.source] = entry.target = target
+                    entry.status = "translated" if target.strip() else "untranslated"
+                    if self.memory and target.strip():
+                        self.memory.put(entry.source, target, source_language, target_language,
+                                        self._memory_context(entry, self._context_window(entries, index)))
+                    translated += 1
+                finished += 1
+            if progress:
+                progress(finished, len(pending))
+        return translated
+
+    def improve(self, flagged, source_language, target_language, progress=None) -> tuple[int, int]:
+        """Translate flagged lines again with a wider search; keep a new result only if it has fewer problems."""
+        translator, improved, finished = self.translator, 0, 0
+        for start in range(0, len(flagged), translator.batch_size):
+            if self.cancel.is_set():
+                break
+            group = flagged[start:start + translator.batch_size]
+            pieces: dict[str, None] = {}
+
+            def collect(text):
+                pieces[text] = None
+                return text
+
+            for entry in group:
+                translate_line(entry.source, target_language, collect)
+            results = dict(zip(pieces, translator.translate_many(
+                list(pieces), source_language, target_language, glossary=self.glossary, beam=5)))
+            for entry in group:
+                finished += 1
+                if entry.status == "edited":
+                    continue
+                try:
+                    new = translate_line(entry.source, target_language, lambda text: results[text] or "")
+                except KeyError:
+                    continue
+                before = check(entry.source, entry.target, self.glossary, target_language)
+                after = check(entry.source, new, self.glossary, target_language)
+                if new.strip() and len(after) < len(before):
+                    entry.target, entry.status, improved = new, "translated", improved + 1
+            if progress:
+                progress(finished, len(flagged))
+        return improved, finished
+
     def translate_entries(
         self,
         entries: list[TranslationEntry],
@@ -124,7 +201,8 @@ class TranslationService:
                 pending.append((index, entry))
 
         if getattr(self.translator, "line_based", False):
-            count = self._translate_lines(entries, pending, source_language, target_language, progress)
+            batched = hasattr(self.translator, "translate_many")
+            count = (self._translate_batched if batched else self._translate_lines)(entries, pending, source_language, target_language, progress)
             return count, cache_hits
 
         translated_count = 0

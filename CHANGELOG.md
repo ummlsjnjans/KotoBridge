@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — Quality, speed and a cleaner window
+
+- `model.bin` models translate in batches instead of one line at a time.
+- Check & fix: flags lines that look wrong (Japanese left over, repeats, lost numbers or questions, missing names, broken tags) and retries them with a wider search.
+- Names window: set each speaker's English name once. Common sound effects are translated from a built-in list.
+- Everything saves itself, in the background. Save buttons removed.
+- File list percentages no longer overlap; rows grow to fit; the selected line is shown in full.
+- Speed and time remaining during translation. Benchmark files can be TSV or JSONL.
+
 ## 0.5.0 — Local models that run
 
 - The Windows build is now a single `KotoBridge.exe`; there is nothing to unzip.

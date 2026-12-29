@@ -28,6 +28,8 @@ class CT2Translator:
     max_batch_size = 1
     skip_bad_lines = True
     line_based = True
+    batch_size = 32
+    beam = 2
     segment_placeholders = True
 
     def __init__(self, path: str, gpu_layers: int = 0, workers: int = 0):
@@ -80,8 +82,8 @@ class CT2Translator:
             _, model, tokenizer, config, self.device = _loaded
         return model, tokenizer, config
 
-    def _one(self, text: str, source: str, target: str) -> str:
-        model, tokenizer, config = self.load()
+    def _tokens(self, text: str, source: str, target: str) -> list[str]:
+        _, tokenizer, config = self.load()
         tags = []
         for side, code in (("src", language_code(source, text)), ("tgt", language_code(target, text))):
             tag = f"<{side}={LANGUAGE_TAGS.get(code, code)}>"
@@ -95,13 +97,35 @@ class CT2Translator:
             tokens.insert(0, config.get("bos_token") or "<bos>")
         if not config.get("add_source_eos"):
             tokens.append(config.get("eos_token") or "<eos>")
-        result = model.translate_batch([tokens], beam_size=2, max_decoding_length=_MAX_OUTPUT)[0]
-        produced = result.hypotheses[0]
-        with self._count_lock:
-            self.tokens += len(produced)
-        ids = [tokenizer.token_to_id(token) for token in produced]
-        output = tokenizer.decode([i for i in ids if i is not None], skip_special_tokens=True).strip()
-        if not output or len(produced) >= _MAX_OUTPUT:
+        return tokens
+
+    def translate_many(self, texts, source_language, target_language, glossary=None, beam: int = 0) -> list[str | None]:
+        """Translate a batch in one call, which is far faster than one line at a time. None marks a bad result."""
+        terms = sorted((glossary or {}).items(), key=lambda item: -len(item[0]))
+        batch = []
+        for text in texts:
+            for term, replacement in terms:
+                text = text.replace(term, replacement)
+            batch.append(self._tokens(text, source_language, target_language))
+        if not batch:
+            return []
+        model, tokenizer, _ = self.load()
+        results = model.translate_batch(
+            batch, beam_size=beam or self.beam, max_decoding_length=_MAX_OUTPUT,
+            max_batch_size=1024, batch_type="tokens")
+        outputs = []
+        for result in results:
+            produced = result.hypotheses[0]
+            with self._count_lock:
+                self.tokens += len(produced)
+            ids = [tokenizer.token_to_id(token) for token in produced]
+            output = tokenizer.decode([i for i in ids if i is not None], skip_special_tokens=True).strip()
+            outputs.append(output if output and len(produced) < _MAX_OUTPUT else None)
+        return outputs
+
+    def _one(self, text: str, source: str, target: str) -> str:
+        output = self.translate_many([text], source, target)[0]
+        if output is None:
             raise ValueError("The model returned an empty or cut-off translation.")
         return output
 

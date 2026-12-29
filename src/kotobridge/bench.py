@@ -1,6 +1,7 @@
 """Headless benchmark: python -m kotobridge.bench MODEL.gguf [pairs.tsv]"""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -21,6 +22,25 @@ SAMPLES = [
 ]
 
 
+def load_pairs(path: str) -> list[tuple[str, str]]:
+    """Japanese/English pairs from TSV, or JSONL such as a notebook's benchmark output."""
+    pairs = []
+    for row in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        if not row.strip():
+            continue
+        if path.lower().endswith((".jsonl", ".json")):
+            item = json.loads(row)
+            source = next((item[k] for k in ("source", "ja", "japanese", "src", "input") if k in item), None)
+            if source is None:
+                raise ValueError(f"No Japanese field in this file. Fields found: {', '.join(item)}")
+            reference = next((item[k] for k in ("reference", "ref", "en", "english", "target", "tgt") if k in item), "")
+            pairs.append((str(source), str(reference)))
+        else:
+            cells = row.split("\t")
+            pairs.append((cells[0], cells[1] if len(cells) > 1 else ""))
+    return pairs
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -29,8 +49,7 @@ def main(argv=None) -> int:
     pairs = SAMPLES
     try:
         if len(argv) > 1:
-            rows = [r.split("\t") for r in Path(argv[1]).read_text(encoding="utf-8-sig").splitlines() if r.strip()]
-            pairs = [(r[0], r[1] if len(r) > 1 else "") for r in rows]
+            pairs = load_pairs(argv[1])
         folder = model_folder(argv[0])
         voxnexus = not folder and engine_for(argv[0]) == "voxnexus"
         translator = CT2Translator(argv[0], -1) if folder else VoxNexusTranslator(argv[0], int(os.environ.get("KOTOBRIDGE_GPU_LAYERS", "-1"))) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
@@ -52,7 +71,7 @@ def main(argv=None) -> int:
         score = f" · chrF {sum(scores) / len(scores):.1f}" if scores else ""
         print(f"{len(pairs)} lines · {total / max(len(pairs), 1):.3f} s/line · "
               f"{translator.tokens / max(total, 1e-9):.1f} tok/s{score}")
-    except (RuntimeError, OSError, UnicodeError) as exc:
+    except (RuntimeError, OSError, UnicodeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

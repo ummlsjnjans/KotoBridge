@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from kotobridge.memory import TranslationMemory
+from kotobridge.quality import check
 from kotobridge.project import Project
 from kotobridge.engines.native_engine import AmbiguousEngineError, ENGINE_DEFINITIONS
 from kotobridge.engines import detect_engine
@@ -27,7 +29,7 @@ from kotobridge.archive_core import inspect_archive as inspect_native_archive
 from kotobridge.archive_core import extract_selected as extract_native_entries
 from kotobridge.patch_installer import apply_game_patch_zip as apply_installable_patch
 from kotobridge.providers import DeepLTranslator
-from kotobridge.local_ui import LocalModelDialog, make_translator
+from kotobridge.local_ui import LocalModelDialog, make_translator, settings as local_settings
 from kotobridge.translation import TranslationService
 
 APP_DIR = Path.home() / ".kotobridge"
@@ -61,8 +63,9 @@ class WorkerSignals(QObject):
 
 
 class TranslationWorker(QRunnable):
-    def __init__(self, service: TranslationService, entries, source: str, target: str):
+    def __init__(self, service: TranslationService, entries, source: str, target: str, fix=None):
         super().__init__()
+        self.fix = fix
         self.service = service
         self.entries = entries
         self.source = source
@@ -71,6 +74,10 @@ class TranslationWorker(QRunnable):
 
     def run(self):
         try:
+            progress = lambda done, total: self.signals.progress.emit(done, total)  # noqa: E731
+            if self.fix is not None:
+                self.signals.finished.emit(self.service.improve(self.fix, self.source, self.target, progress))
+                return
             result = self.service.translate_entries(
                 self.entries, self.source, self.target,
                 progress=lambda done, total: self.signals.progress.emit(done, total),
@@ -139,8 +146,10 @@ class MainWindow(QMainWindow):
         self.save_timer.setInterval(800)
         self.save_timer.timeout.connect(self._save_project_quietly)
         self._shown_project = None
-        self._worker = None
         self._file_filter = None
+        self._problem_cache: dict = {}
+        self._writer = ThreadPoolExecutor(max_workers=1)  # one writer, so saves never overlap
+        self._write_job = None
         self._build_ui()
         self._style()
 
@@ -178,7 +187,7 @@ class MainWindow(QMainWindow):
         nav_layout.setContentsMargins(24, 0, 24, 0)
         nav_layout.setSpacing(7)
 
-        mark = QLabel("")
+        mark = QLabel("K")
         mark.setObjectName("appMark")
         mark.setFixedSize(34, 34)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -330,10 +339,13 @@ class MainWindow(QMainWindow):
         self.import_file_button.setObjectName("navButton")
         self.import_file_button.clicked.connect(self.import_strings_file)
         nav_layout.addWidget(self.import_file_button)
-        save_nav = QPushButton("Save")
-        save_nav.setObjectName("navButton")
-        save_nav.clicked.connect(self.save_project)
-        nav_layout.addWidget(save_nav)
+        self.names_button = QPushButton("Names")
+        self.names_button.setObjectName("navButton")
+        self.names_button.clicked.connect(self.edit_names)
+        nav_layout.addWidget(self.names_button)
+        self.saved_label = QLabel("Autosave on")
+        self.saved_label.setObjectName("muted")
+        nav_layout.addWidget(self.saved_label)
         nav.setFixedHeight(48)
         page.addWidget(nav)
 
@@ -376,7 +388,9 @@ class MainWindow(QMainWindow):
 
         self.provider = QComboBox()
         self.provider.addItem("DeepL API", "deepl")
-        self.provider.addItem("Local GGUF", "local")
+        self.provider.addItem("Local model", "local")
+        if local_settings().value("gguf/path", ""):
+            self.provider.setCurrentIndex(1)  # someone who chose a model wants to use it
         self.provider.setMinimumWidth(125)
         self.provider.setMaximumWidth(155)
 
@@ -417,6 +431,11 @@ class MainWindow(QMainWindow):
         self.translate_button.setObjectName("primaryButton")
         self.translate_button.clicked.connect(self.translate_missing)
         controls.addWidget(self.translate_button)
+        self.fix_button = QPushButton("✓  Check && fix")
+        self.fix_button.setObjectName("toolbarButton")
+        self.fix_button.setToolTip("Find lines that look wrong and translate them again more carefully")
+        self.fix_button.clicked.connect(self.check_and_fix)
+        controls.addWidget(self.fix_button)
 
         self.export_button = QPushButton("Export")
         self.export_button.setObjectName("toolbarButton")
@@ -441,7 +460,6 @@ class MainWindow(QMainWindow):
         self.more_button.setObjectName("toolbarButton")
         self.more_menu = QMenu(self)
         for label, callback in (
-            ("Save project", self.save_project),
             ("Import translations (.kbpatch)", self.import_patch),
             ("Inspect archive formats…", self.inspect_archives_dialog),
             ("Browse archive contents…", self.browse_archive_contents_dialog),
@@ -515,11 +533,13 @@ class MainWindow(QMainWindow):
         self.file_tree.setObjectName("fileTree")
         self.file_tree.setColumnCount(2)
         self.file_tree.setHeaderHidden(True)
-        self.file_tree.setColumnWidth(0, 132)
-        self.file_tree.setColumnWidth(1, 78)
+        tree_header = self.file_tree.header()
+        tree_header.setStretchLastSection(False)
+        tree_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.file_tree.setRootIsDecorated(True)
         self.file_tree.setIndentation(13)
-        self.file_tree.setUniformRowHeights(False)
+        self.file_tree.setUniformRowHeights(True)
         self.file_tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.file_tree.itemSelectionChanged.connect(self._file_selection_changed)
         file_layout.addWidget(self.file_tree, 1)
@@ -540,7 +560,7 @@ class MainWindow(QMainWindow):
         self.status_filter_group = QButtonGroup(self)
         self.status_filter_group.setExclusive(True)
         self.status_buttons: dict[str, QPushButton] = {}
-        for key, label in (("all", "All"), ("pending", "Pending"), ("translated", "Translated"), ("edited", "Edited"), ("failed", "Failed")):
+        for key, label in (("all", "All"), ("pending", "Pending"), ("translated", "Translated"), ("edited", "Edited"), ("failed", "Failed"), ("check", "⚠ Check")):
             button = QPushButton(label)
             button.setObjectName("filterButton")
             button.setCheckable(True)
@@ -555,7 +575,7 @@ class MainWindow(QMainWindow):
         go_line_button.setObjectName("textToolButton")
         go_line_button.clicked.connect(self.go_to_line)
         filter_row.addWidget(go_line_button)
-        find_replace_button = QPushButton("Find & replace")
+        find_replace_button = QPushButton("Find && replace")
         find_replace_button.setObjectName("textToolButton")
         find_replace_button.clicked.connect(self.find_replace)
         filter_row.addWidget(find_replace_button)
@@ -588,21 +608,28 @@ class MainWindow(QMainWindow):
         self.table.setWordWrap(True)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(False)
         self.table.itemChanged.connect(self._table_edited)
         self._rows: list[int] = []
         self.table.verticalScrollBar().valueChanged.connect(self._fill_visible)
+        self.table.currentCellChanged.connect(lambda row, *_: self._show_detail(row))
         text_layout.addWidget(self.table, 1)
+        self.detail = QLabel("Select a line to read all of it.")
+        self.detail.setObjectName("detailPanel")
+        self.detail.setWordWrap(True)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail.setMinimumHeight(78)
+        text_layout.addWidget(self.detail)
 
         editor.addWidget(text_panel)
-        editor.setSizes([218, 1002])
+        editor.setSizes([270, 950])
         editor.setStretchFactor(0, 0)
         editor.setStretchFactor(1, 1)
         page.addWidget(editor, 1)
 
-        self.save_button = QPushButton("Save project")
         self.export_patch_button = QPushButton("Share translations")
         self.game_patch_button = QPushButton("Build game patch")
         self.untranslated_only = QCheckBox()
@@ -683,6 +710,25 @@ class MainWindow(QMainWindow):
             QMenu { background: #ffffff; color: #30313c; border: 1px solid #e0e1e8; padding: 5px; }
             QMenu::item { padding: 7px 22px 7px 12px; border-radius: 4px; }
             QMenu::item:selected { background: #f0efff; color: #403eb5; }
+            QWidget { font-size: 9.5pt; }
+            #projectsPage, #editorPage, QMainWindow { background: #f6f7fb; }
+            #globalNav, #projectHeader, #toolbarPanel, #tabBar, #progressStrip { background: #ffffff; border-bottom: 1px solid #e6e8f0; }
+            #brandTitle { font-size: 12pt; color: #1f2033; }
+            #appMark { background: #5b50e6; color: #ffffff; border: 0; border-radius: 8px; font-weight: 800; }
+            #projectHeading { font-size: 14pt; }
+            #primaryButton { background: #5b50e6; border: 1px solid #5b50e6; color: #ffffff; padding: 8px 18px; }
+            #primaryButton:hover { background: #4a40cf; border-color: #4a40cf; }
+            #primaryButton:disabled { background: #c9c6f4; border-color: #c9c6f4; }
+            #filterButton { border-radius: 14px; padding: 5px 11px; }
+            #filterButton:checked { background: #5b50e6; color: #ffffff; border-color: #5b50e6; }
+            #filePanel { background: #fbfbfe; }
+            #fileTree { background: #fbfbfe; }
+            #fileTree::item { padding: 6px 4px; }
+            #translationTable { alternate-background-color: #fafbff; }
+            #translationTable::item:hover { background: #f4f4ff; }
+            #detailPanel { background: #f8f8fe; border-top: 1px solid #e3e3f3; padding: 10px 14px; font-size: 10.5pt; color: #262738; }
+            QProgressBar { min-height: 8px; max-height: 8px; border-radius: 4px; }
+            QProgressBar::chunk { background: #5b50e6; border-radius: 4px; }
         """)
 
     def _show_projects_page(self):
@@ -1418,7 +1464,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(provider_label)
         provider_combo = QComboBox()
         provider_combo.addItem("DeepL API", "deepl")
-        provider_combo.addItem("Local GGUF", "local")
+        provider_combo.addItem("Local model", "local")
         self._set_combo_data(provider_combo, self.provider.currentData())
         layout.addWidget(provider_combo)
 
@@ -1810,13 +1856,14 @@ class MainWindow(QMainWindow):
 
         self._refresh_file_tree()
         counts = {
+            "check": sum(bool(self._problems(entry)) for entry in entries),
             "all": len(entries),
             "pending": pending,
             "translated": translated - edited,
             "edited": edited,
             "failed": sum(getattr(entry, "status", "") == "failed" for entry in entries),
         }
-        labels = {"all": "All", "pending": "Pending", "translated": "Translated", "edited": "Edited", "failed": "Failed"}
+        labels = {"all": "All", "pending": "Pending", "translated": "Translated", "edited": "Edited", "failed": "Failed", "check": "⚠ Check"}
         for key, button in self.status_buttons.items():
             button.setText(f"{labels[key]}  {counts[key]:,}")
         same = self._shown_project is self.project
@@ -1872,22 +1919,10 @@ class MainWindow(QMainWindow):
             nodes[key] = item
             item.setForeground(0, QColor("#5553c7") if total and done == total else QColor("#42434f"))
 
-            progress_cell = QWidget(self.file_tree)
-            progress_layout = QHBoxLayout(progress_cell)
-            progress_layout.setContentsMargins(0, 0, 5, 0)
-            progress_layout.setSpacing(5)
-            progress_text = QLabel(f"{done}/{total}" if total else "—", progress_cell)
-            progress_text.setObjectName("treeProgressText")
-            progress_text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            progress_bar = QProgressBar(progress_cell)
-            progress_bar.setObjectName("treeProgressBar")
-            progress_bar.setRange(0, 100)
-            progress_bar.setValue(round(done * 100 / max(total, 1)))
-            progress_bar.setTextVisible(False)
-            progress_bar.setFixedSize(39, 5)
-            progress_layout.addWidget(progress_text)
-            progress_layout.addWidget(progress_bar)
-            self.file_tree.setItemWidget(item, 1, progress_cell)
+            item.setText(1, f"{done * 100 // total}%" if total else "—")
+            item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            item.setToolTip(1, f"{done:,} of {total:,}")
+            item.setForeground(1, QColor("#8a8d99"))
             return item
 
         root = add_row(
@@ -1947,7 +1982,10 @@ class MainWindow(QMainWindow):
         rows = []
         kind, value = self._file_filter or (None, "")
         for index, entry in enumerate(self.project.entries):
-            if self._status_filter != "all":
+            if self._status_filter == "check":
+                if not self._problems(entry):
+                    continue
+            elif self._status_filter != "all":
                 status = "pending" if not entry.target.strip() else (
                     entry.status if entry.status in ("edited", "failed") else "translated")
                 if status != self._status_filter and not (self._status_filter == "pending" and status == "failed"):
@@ -1986,6 +2024,7 @@ class MainWindow(QMainWindow):
             status = "failed"
         marker = "Speaker: "
         speaker = entry.context.split(marker, 1)[1].split(" · ", 1)[0] if marker in entry.context else ""
+        speaker = self.project.glossary.get(speaker, speaker)
         values = (str(index + 1), status, speaker, entry.source, entry.target)
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
@@ -1998,7 +2037,16 @@ class MainWindow(QMainWindow):
             self.table.item(row, 1).setForeground(QColor(colors[status][0]))
             self.table.item(row, 1).setBackground(QColor(colors[status][1]))
         self.table.item(row, 3).setToolTip(f"File: {entry.file}" + (f"\n{entry.context}" if entry.context else ""))
-        self.table.item(row, 4).setToolTip("Double-click to edit. Changes are saved automatically.")
+        problems = self._problems(entry)
+        if problems:
+            self.table.item(row, 1).setText("⚠ check")
+            self.table.item(row, 1).setForeground(QColor("#a2410f"))
+            self.table.item(row, 1).setBackground(QColor("#fdeee4"))
+        self.table.item(row, 4).setToolTip(
+            "\n".join(problems) if problems else "Double-click to edit. Changes are saved automatically.")
+        self.table.resizeRowToContents(row)
+        if self.table.rowHeight(row) < 48:
+            self.table.setRowHeight(row, 48)
 
     def go_to_line(self):
         if not self.project or not self.project.entries:
@@ -2053,29 +2101,163 @@ class MainWindow(QMainWindow):
         if self.project_file is not None:
             self.save_timer.start()
 
+    def _write(self, project, path, wait=False):
+        """Save in the background so large projects never freeze the window."""
+        previous = self._write_job
+        if previous is not None and previous.done() and previous.exception():
+            self.status.setText(f"Auto-save failed: {previous.exception()}")
+        self._write_job = self._writer.submit(Project.write, path, project.payload())
+        if wait:
+            self._write_job.result()
+        self.saved_label.setText(f"Saved {time.strftime('%H:%M')}")
+
     def _save_project_quietly(self):
         if not self.project or self.project_file is None:
             return
         try:
-            self.project.save(self.project_file)
-            self.status.setText(f"Auto-saved · {self.project_file.name}")
+            self._write(self.project, self.project_file)
         except Exception as exc:
             self.status.setText(f"Auto-save failed: {exc}")
 
     def save_project(self):
+        """Used right after a project is created; every later change saves itself."""
         if not self.project:
             return
         if self.project_file is None:
-            default_path = self._new_project_path(self.project.project_name)
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Save project", str(default_path), "KotoBridge project (*.kotobridge.json)"
-            )
-            if not path:
-                return
-            self.project_file = Path(path)
-        self.project.save(self.project_file)
+            self.project_file = self._new_project_path(self.project.project_name)
+        self._write(self.project, self.project_file, wait=True)
         self._refresh_recent_projects()
-        self.status.setText(f"Saved · {self.project_file.name}")
+
+    def _problems(self, entry) -> list[str]:
+        key = (entry.source, entry.target, len(self.project.glossary), self.project.target_language)
+        found = self._problem_cache.get(key)
+        if found is None:
+            found = [] if entry.status == "edited" else check(
+                entry.source, entry.target, self.project.glossary, self.project.target_language)
+            if entry.status != "edited":
+                self._problem_cache[key] = found
+        return found
+
+    def _show_detail(self, row):
+        if not self.project or not 0 <= row < len(self._rows):
+            return
+        entry = self.project.entries[self._rows[row]]
+        lines = [entry.source, entry.target or "(not translated)", f"{entry.file}   {entry.context}"]
+        if self._problems(entry):
+            lines.append("⚠ " + " · ".join(self._problems(entry)))
+        self.detail.setText("\n".join(lines))
+
+    def _speaker_names(self) -> list[str]:
+        names = {}
+        for entry in self.project.entries:
+            if "Speaker: " in entry.context:
+                for name in entry.context.split("Speaker: ", 1)[1].split(" · ", 1)[0].split(" / "):
+                    names[name.strip()] = None
+            elif entry.context.split(" · ", 1)[0] == "Name":
+                names[entry.source.strip()] = None
+        names.update(dict.fromkeys(self.project.glossary))
+        return [name for name in names if name]
+
+    def edit_names(self):
+        if not self.project:
+            return
+        names = self._speaker_names()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Character names")
+        dialog.resize(520, 520)
+        layout = QVBoxLayout(dialog)
+        note = QLabel("Set each name once. Dialogue translated afterwards will use it."
+                      if names else "This game's files do not mark speaker names. Add them in Glossary instead.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        table = QTableWidget(len(names), 2)
+        table.setHorizontalHeaderLabels(["Japanese", "English"])
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for row, name in enumerate(names):
+            label = QTableWidgetItem(name)
+            label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            table.setItem(row, 0, label)
+            table.setItem(row, 1, QTableWidgetItem(self.project.glossary.get(name, "")))
+        layout.addWidget(table)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        fill = QPushButton("Suggest with the model")
+        save = QPushButton("Use these names")
+        save.setObjectName("primaryButton")
+
+        def suggest():
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                translator = self._make_translator()
+                for row, name in enumerate(names):
+                    if not table.item(row, 1).text().strip():
+                        try:
+                            text = translator.translate([name], "JA", self.project.target_language)[0]
+                            table.item(row, 1).setText(text.strip().rstrip("."))
+                        except ValueError:
+                            pass
+                        QApplication.processEvents()
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Names", str(exc))
+            finally:
+                QApplication.restoreOverrideCursor()
+
+        fill.clicked.connect(suggest)
+        save.clicked.connect(dialog.accept)
+        buttons.addWidget(fill)
+        buttons.addStretch()
+        buttons.addWidget(save)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        for row, name in enumerate(names):
+            english = table.item(row, 1).text().strip()
+            if english:
+                self.project.glossary[name] = english
+            else:
+                self.project.glossary.pop(name, None)
+        for entry in self.project.entries:  # name lines that are part of the game's text
+            if entry.context.split(" · ", 1)[0] == "Name" and entry.source.strip() in self.project.glossary:
+                entry.target, entry.status = self.project.glossary[entry.source.strip()], "edited"
+        self._problem_cache.clear()
+        self._refresh_table()
+        self._save_project_quietly()
+
+    def check_and_fix(self):
+        if not self.project or self._worker:
+            return
+        flagged = [entry for entry in self.project.entries if self._problems(entry)]
+        self._set_status_filter("check")
+        if not flagged:
+            self.status.setText("Check finished: no obvious problems. This cannot prove every line is right.")
+            return
+        try:
+            translator = self._make_translator()
+        except Exception as exc:
+            QMessageBox.warning(self, "Provider setup", str(exc))
+            return
+        if not hasattr(translator, "translate_many"):
+            self.status.setText(f"{len(flagged):,} lines to check. Automatic retry needs a model.bin model.")
+            return
+        service = TranslationService(translator, glossary=self.project.glossary)
+        self._run = (self.project, self.project_file)
+        self._last_paint = self._last_save = self._started = time.monotonic()
+        self.translate_button.setEnabled(False)
+        self.fix_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        worker = TranslationWorker(
+            service, self.project.entries, self.source_language.currentData(), self.target_language.currentData(),
+            fix=flagged)
+        worker.signals.progress.connect(self._translation_progress)
+        worker.signals.finished.connect(self._fix_finished)
+        worker.signals.failed.connect(self._translation_failed)
+        self._worker = worker
+        self.thread_pool.start(worker)
+
+    def _fix_finished(self, result):
+        fixed, total = result
+        self._end_run()
+        self.status.setText(f"Retried {total:,} flagged lines · {fixed:,} improved"
+                            + (" · the rest are under ⚠ Check" if fixed < total else ""))
 
     def edit_glossary(self):
         if not self.project:
@@ -2162,8 +2344,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Provider setup", str(exc))
             return
         self._run = (self.project, self.project_file)
-        self._last_paint = self._last_save = time.monotonic()
+        self._last_paint = self._last_save = self._started = time.monotonic()
         self.translate_button.setEnabled(False)
+        self.fix_button.setEnabled(False)
         self.status.setText(f"Translating {len(pending):,} strings…")
         self.progress.setValue(0)
         memory = TranslationMemory(APP_DIR / "translation-memory.sqlite3")
@@ -2184,8 +2367,10 @@ class MainWindow(QMainWindow):
 
     def _translation_progress(self, done: int, total: int):
         self.progress.setValue(round(done * 100 / max(total, 1)))
-        self.status.setText(f"Translated {done:,} / {total:,}")
         now = time.monotonic()
+        rate = done / max(now - self._started, 1e-6)
+        left = int((total - done) / max(rate, 1e-6))
+        self.status.setText(f"{done:,} / {total:,} · {rate:.1f} lines/s · {left // 3600}h {left % 3600 // 60:02d}m left")
         if now - self._last_paint >= 1 and self.project is self._run[0]:
             self._last_paint = now
             editing = self.table.state() == QAbstractItemView.State.EditingState
@@ -2205,12 +2390,13 @@ class MainWindow(QMainWindow):
             path = self.project_file
         if path is not None:
             try:
-                project.save(path)
-            except OSError as exc:
+                self._write(project, path)
+            except Exception as exc:
                 self.status.setText(f"Auto-save failed: {exc}")
 
     def _end_run(self):
         self.translate_button.setEnabled(True)
+        self.fix_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         memory = self._worker.service.memory if self._worker else None
         if memory:
@@ -2256,6 +2442,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
 
     def closeEvent(self, event):
+        if self.save_timer.isActive():
+            self.save_timer.stop()
+            self._save_project_quietly()
         if self._worker:
             self._worker.service.cancel.set()
             self.thread_pool.waitForDone(15000)  # let the current line finish
@@ -2263,6 +2452,8 @@ class MainWindow(QMainWindow):
         if self.project and self.project_file:
             self.save_timer.stop()
             self._save_project_quietly()
+        if self._write_job is not None:
+            self._write_job.exception()  # finish writing before the window goes away
         super().closeEvent(event)
 
 

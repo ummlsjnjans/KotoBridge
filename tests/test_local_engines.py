@@ -8,6 +8,7 @@ import pytest
 from kotobridge.gguf_info import engine_for
 from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
+from kotobridge.quality import check
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
 from kotobridge.ct2 import CT2Translator
@@ -114,3 +115,29 @@ def test_repeated_lines_are_translated_once_and_progress_completes(tmp_path):
     assert model.calls == ["やあ"]
     assert [entry.target for entry in entries] == ["Hi"] * 3
     assert seen[-1] == (3, 3)
+
+
+def test_checks_flag_bad_lines_and_pass_good_ones():
+    assert check("今日は雨だ。", "It is raining today.") == []
+    assert "Japanese left in the translation" in check("雨だ", "It is 雨")
+    assert "repeats itself" in check("雨だ", "no no no no no no")
+    assert "question lost" in check("雨？", "Rain.")
+    assert "name/term missing: Kanna" in check("栞奈だ", "It's Hana.", {"栞奈": "Kanna"})
+    assert translate_line("ドキドキ……", "EN-US", lambda _: "EN") == "*ba-dump ba-dump*"
+
+
+def test_batched_engine_translates_a_group_in_one_call():
+    class Batched(LineModel):
+        batch_size = 16
+        calls = []
+
+        def translate_many(self, texts, source, target, glossary=None, beam=0):
+            self.calls.append(list(texts))
+            return [None if t == "bad" else t.upper() for t in texts]
+
+    model = Batched()
+    entries = [TranslationEntry.build(s, "a.ks", [i], "Dialogue") for i, s in enumerate(["ab", "「cd」", "ab", "bad"])]
+    TranslationService(model).translate_entries(entries, "JA", "EN-US")
+    assert model.calls == [["ab", "cd", "bad"]]
+    assert [e.target for e in entries] == ["AB", "“CD”", "AB", ""]
+    assert entries[3].status == "failed"
