@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 — Your model, fed the way it was trained
+
+- VN fine-tunes (a folder with `parity.json`) get the notebook's input: speaker, previous five English lines and glossary, with 4-candidate beam search. Before this they got bare Japanese.
+- VNTL benchmark button (downloads the 256 lines; shows chrF, not the leaderboard's embedding score).
+- More > Translate everything again.
+
 ## 0.6.0 — Quality, speed and a cleaner window
 
 - `model.bin` models translate in batches instead of one line at a time.

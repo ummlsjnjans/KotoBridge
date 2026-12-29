@@ -11,6 +11,7 @@ from kotobridge.models import TranslationEntry
 from kotobridge.quality import check
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
+from kotobridge.vntl import model_input
 from kotobridge.ct2 import CT2Translator
 
 
@@ -141,3 +142,25 @@ def test_batched_engine_translates_a_group_in_one_call():
     assert model.calls == [["ab", "cd", "bad"]]
     assert [e.target for e in entries] == ["AB", "“CD”", "AB", ""]
     assert entries[3].status == "failed"
+
+
+def test_vn_model_gets_previous_english_lines_like_the_notebook():
+    class VN:
+        vn_format, line_based, batch_size, seen = True, True, 8, []
+
+        def translate_many(self, texts, source, target, glossary=None, beam=0):
+            self.seen.extend(texts)
+            return ["Morning." if "おはよう" in t else "Sakuno" if t.startswith("桜乃") else "Yes." for t in texts]
+
+    entries = [TranslationEntry.build("「おはよう」", "a", [0], "Dialogue · Speaker: 桜乃"),
+               TranslationEntry.build("はい", "a", [1], "Dialogue")]
+    TranslationService(VN(), glossary={"桜乃": "Sakuno"}).translate_entries(entries, "JA", "EN-US")
+    assert VN.seen == ["SPK:Sakuno | CTX: | G:桜乃=Sakuno || JA:「おはよう」",
+                       "SPK: | CTX:Sakuno: Morning. | G: || JA:はい"]
+    assert [e.target for e in entries] == ["Morning.", "Yes."]
+
+
+def test_vntl_prompt_is_turned_into_the_training_input():
+    prompt = ("<<METADATA>>\nName: Sato Hana (佐藤 花) | Gender: Female\n<<TRANSLATE>>\n<<JAPANESE>>\nやあ\n"
+              "<<ENGLISH>>\nHi.</s>\n<<JAPANESE>>\n花「元気？」\n<<ENGLISH>>\n")
+    assert model_input(prompt) == ("SPK:Hana | CTX:Hi. | G:花=Hana || JA:「元気？」", "[Hana]: ")
