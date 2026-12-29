@@ -1,6 +1,7 @@
 import struct
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,7 +10,7 @@ from kotobridge.memory import TranslationMemory
 from kotobridge.models import TranslationEntry
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
-from kotobridge.voxnexus import VoxNexusTranslator
+from kotobridge.ct2 import CT2Translator
 
 
 def _text(value: str) -> bytes:
@@ -77,11 +78,31 @@ def test_parallel_lines_keep_their_order():
     assert [entry.target for entry in entries] == [f"A{i}" for i in range(8)]
 
 
-@pytest.mark.parametrize("reply, expected", [("first\nsecond", "second"), ("merged", "alone")])
-def test_previous_line_is_used_only_when_the_output_keeps_two_lines(monkeypatch, reply, expected):
-    translator = VoxNexusTranslator("m.gguf", use_context=True)
-    monkeypatch.setattr(translator, "_one", lambda text, *_: reply if "\n" in text else "alone")
-    assert translator.translate_with_context(["x"], ["Before: y\nAfter: z"], "JA", "EN") == [expected]
+def test_ct2_model_gets_the_reference_input_format(tmp_path, monkeypatch):
+    for name in ("model.bin", "tokenizer.json"):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "config.json").write_text("{}")
+    seen = []
+
+    class Tokenizer:
+        def token_to_id(self, token):
+            return 1
+
+        def encode(self, text, add_special_tokens):
+            return SimpleNamespace(tokens=[text])
+
+        def decode(self, ids, skip_special_tokens):
+            return "Hi"
+
+    class Model:
+        def translate_batch(self, batch, **_):
+            seen.extend(batch)
+            return [SimpleNamespace(hypotheses=[["Hi"]])]
+
+    translator = CT2Translator(str(tmp_path / "model.bin"))
+    monkeypatch.setattr(translator, "load", lambda: (Model(), Tokenizer(), {}))
+    assert translator.translate(["a\nb"], "JA", "EN-US") == ["Hi"]
+    assert seen == [["<bos>", "<src=jpn_Jpan>", "<tgt=eng_Latn>", "a b", "<eos>"]]
 
 
 def test_repeated_lines_are_translated_once_and_progress_completes(tmp_path):

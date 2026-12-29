@@ -9,8 +9,6 @@ import sys
 import threading
 from pathlib import Path
 
-from kotobridge.placeholders import PROTECTED_RE
-
 _lock = threading.Lock()
 _libraries: dict = {}
 _loaded: tuple | None = None  # (key, library, queue of contexts)
@@ -85,8 +83,8 @@ class VoxNexusTranslator:
     line_based = True
     segment_placeholders = True  # a small MT model cannot copy mask tokens reliably
 
-    def __init__(self, path: str, gpu_layers: int = 0, workers: int = 0, use_context: bool = False):
-        self.path, self.gpu_layers, self.uses_context = path, gpu_layers, use_context
+    def __init__(self, path: str, gpu_layers: int = 0, workers: int = 0):
+        self.path, self.gpu_layers = path, gpu_layers
         self.requested_workers = workers
         self.workers = workers or parallel_workers(os.cpu_count() or 1)
         self.device = "CPU"
@@ -96,7 +94,7 @@ class VoxNexusTranslator:
     @property
     def cache_id(self) -> str:
         stat = os.stat(self.path)
-        return f"voxnexus:{self.path}:{stat.st_size}:{stat.st_mtime_ns}:{'context' if self.uses_context else 'line'}"
+        return f"voxnexus:{self.path}:{stat.st_size}:{stat.st_mtime_ns}"
 
     def _open(self, lib, gpu_layers: int, workers: int):
         threads = 0 if workers == 1 else max(1, (os.cpu_count() or 2) // 2 // workers)
@@ -178,30 +176,11 @@ class VoxNexusTranslator:
     def translate(self, texts, source_language, target_language):
         return [self._one(text, source_language, target_language) for text in texts]
 
-    def _with_previous(self, previous: str, text: str, source: str, target: str) -> str:
-        """Translate two lines together and keep the second; fall back to the line alone."""
-        if previous and "\n" not in text:
-            try:
-                lines = [line.strip() for line in self._one(f"{previous}\n{text}", source, target).split("\n")]
-                lines = [line for line in lines if line]
-                if len(lines) == 2:
-                    return lines[1]
-            except ValueError:
-                pass
-        return self._one(text, source, target)
-
     def translate_with_context(self, texts, contexts, source_language, target_language, glossary=None, style_notes=""):
         # This is a sentence-level MT model: it takes no instructions, so glossary names are substituted in the source.
-        terms = sorted((glossary or {}).items(), key=lambda item: -len(item[0]))
-
-        def substitute(value):
-            for term, replacement in terms:
-                value = value.replace(term, replacement)
-            return value
-
         output = []
-        for text, context in zip(texts, contexts):
-            before = [line[8:] for line in context.split("\n") if line.startswith("Before: ")]
-            previous = substitute(PROTECTED_RE.sub("", before[-1]).strip()) if self.uses_context and before else ""
-            output.append(self._with_previous(previous, substitute(text), source_language, target_language))
+        for text in texts:
+            for term, replacement in sorted((glossary or {}).items(), key=lambda item: -len(item[0])):
+                text = text.replace(term, replacement)
+            output.append(self._one(text, source_language, target_language))
         return output

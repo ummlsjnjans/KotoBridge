@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-local = ["llama-cpp-python>=0.3.36"]
+local = ["llama-cpp-python>=0.3.36", "ctranslate2>=4.9", "tokenizers>=0.21,<1"]
 
 [project.scripts]
 kotobridge = "kotobridge.__main__:main"

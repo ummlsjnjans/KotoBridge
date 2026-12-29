@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
 from kotobridge.local_llm import GGUFTranslator, chrf
 from kotobridge.voxnexus import VoxNexusTranslator
@@ -30,11 +31,12 @@ def main(argv=None) -> int:
         if len(argv) > 1:
             rows = [r.split("\t") for r in Path(argv[1]).read_text(encoding="utf-8-sig").splitlines() if r.strip()]
             pairs = [(r[0], r[1] if len(r) > 1 else "") for r in rows]
-        voxnexus = engine_for(argv[0]) == "voxnexus"
-        translator = VoxNexusTranslator(argv[0], int(os.environ.get("KOTOBRIDGE_GPU_LAYERS", "-1"))) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
+        folder = model_folder(argv[0])
+        voxnexus = not folder and engine_for(argv[0]) == "voxnexus"
+        translator = CT2Translator(argv[0], -1) if folder else VoxNexusTranslator(argv[0], int(os.environ.get("KOTOBRIDGE_GPU_LAYERS", "-1"))) if voxnexus else GGUFTranslator(argv[0], "auto", gpu_layers=-1)
         start = time.perf_counter()
         translator.load()
-        print(f"engine: {'voxnexus' if voxnexus else 'llama.cpp'} · {getattr(translator, 'device', '')} · load {time.perf_counter() - start:.2f} s")
+        print(f"engine: {'ctranslate2' if folder else 'voxnexus' if voxnexus else 'llama.cpp'} · {getattr(translator, 'device', '')} · load {time.perf_counter() - start:.2f} s")
         total, scores = 0.0, []
         for japanese, reference in pairs:
             start = time.perf_counter()
