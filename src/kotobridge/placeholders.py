@@ -46,7 +46,9 @@ def protect_placeholders(text: str) -> MaskedText:
 
 
 def validate_protected_tokens(source: str, target: str) -> None:
-    source_tokens = PROTECTED_RE.findall(source)
+    from kotobridge.segments import strip_ruby  # furigana is dropped on purpose
+
+    source_tokens = PROTECTED_RE.findall(strip_ruby(source))
     target_tokens = PROTECTED_RE.findall(target)
     if source_tokens != target_tokens:
         raise ValueError(

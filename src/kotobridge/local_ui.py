@@ -18,6 +18,7 @@ from kotobridge.bench import SAMPLES, load_pairs
 from kotobridge.vntl import download, model_input
 from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
+from kotobridge.server_llm import DEFAULT_URL, ServerTranslator
 from kotobridge.local_llm import GGUFTranslator, chrf
 from kotobridge.voxnexus import VoxNexusTranslator
 
@@ -27,6 +28,8 @@ def settings() -> QSettings:
 
 def make_translator():
     s = settings()
+    if s.value("server/model", ""):
+        return ServerTranslator(s.value("server/url", DEFAULT_URL), s.value("server/model", ""))
     path, gpu = s.value("gguf/path", ""), s.value("gguf/gpu", -1, int)
     if not path:
         raise ValueError("Choose a model first (Local model button).")
@@ -96,6 +99,11 @@ class LocalModelDialog(QDialog):
                               ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
         self.form = form
+        self.server_url = QLineEdit(s.value("server/url", DEFAULT_URL))
+        self.server_model = QLineEdit(s.value("server/model", ""))
+        self.server_model.setPlaceholderText("Leave empty to use the model file above. Example: qwen3:8b")
+        form.addRow("Ollama / LM Studio model", self.server_model)
+        form.addRow("Server address", self.server_url)
         self.path.textChanged.connect(self.show_relevant)
         self.show_relevant()
         self.line = QLineEdit()
@@ -139,6 +147,8 @@ class LocalModelDialog(QDialog):
         for key, value in (("path", self.path.text().strip()), ("style", self.style.currentData()),
                            ("ctx", self.ctx.value()), ("gpu", self.gpu.value()), ("temp", self.temp.value())):
             s.setValue(f"gguf/{key}", value)
+        s.setValue("server/model", self.server_model.text().strip())
+        s.setValue("server/url", self.server_url.text().strip())
 
     def test(self):
         self.prefixes = []
