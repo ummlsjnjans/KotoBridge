@@ -15,6 +15,8 @@ LANGUAGE_TAGS = {
     "es": "spa_Latn", "fr": "fra_Latn", "de": "deu_Latn",
 }
 _MAX_OUTPUT = 256
+# (beam width, candidates to choose from). "best" is what the training notebook used.
+SPEEDS = {"fast": (1, 1), "balanced": (2, 2), "best": (4, 4)}
 _lock = threading.Lock()
 _loaded: tuple | None = None  # (key, translator, tokenizer, config, device)
 
@@ -37,11 +39,11 @@ class CT2Translator:
     max_batch_size = 1
     skip_bad_lines = True
     line_based = True
-    batch_size = 32
+    batch_size = 64
     beam = 2
     segment_placeholders = True
 
-    def __init__(self, path: str, gpu_layers: int = 0, workers: int = 0):
+    def __init__(self, path: str, gpu_layers: int = 0, workers: int = 0, speed: str = "balanced"):
         folder = model_folder(path)
         missing = [] if folder is None else [n for n in ("config.json", "tokenizer.json") if not (folder / n).is_file()]
         if folder is None or missing:
@@ -50,6 +52,7 @@ class CT2Translator:
                 "tokenizer.json and shared_vocabulary.json" + (f" (missing: {', '.join(missing)})." if missing else ".")
             )
         self.folder, self.gpu_layers = folder, gpu_layers
+        self.speed = speed if speed in SPEEDS else "balanced"
         self.workers = workers or parallel_workers(os.cpu_count() or 1)
         self.device, self.tokens = "CPU", 0
         # parity.json is written by the VN fine-tuning notebook; its models expect the notebook's input format
@@ -63,7 +66,7 @@ class CT2Translator:
     @property
     def cache_id(self) -> str:
         stat = (self.folder / "model.bin").stat()
-        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}"
+        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}:{self.speed}"
 
     def load(self):
         global _loaded
@@ -88,7 +91,8 @@ class CT2Translator:
                     if model is None:
                         threads = max(1, (os.cpu_count() or 2) // 2 // self.workers)
                         model = ctranslate2.Translator(
-                            str(self.folder), device="cpu", inter_threads=self.workers, intra_threads=threads)
+                            str(self.folder), device="cpu", compute_type="int8",
+                            inter_threads=self.workers, intra_threads=threads)
                 except ImportError as exc:
                     raise RuntimeError("CTranslate2 is not installed: pip install ctranslate2 tokenizers") from exc
                 except Exception as exc:  # unsupported or damaged model: say why instead of failing every line
@@ -128,12 +132,18 @@ class CT2Translator:
         if not batch:
             return []
         model, tokenizer, _ = self.load()
-        options = {"beam_size": beam or self.beam}
-        if self.vn_format:  # the notebook's decoding: 4 candidates, then glossary hits and consensus
-            width = max(beam, 4)
-            options = {"beam_size": width, "num_hypotheses": 4, "length_penalty": 1.1}
-        results = model.translate_batch(
-            batch, max_decoding_length=_MAX_OUTPUT, max_batch_size=1024, batch_type="tokens", **options)
+        width, count = SPEEDS[self.speed]
+        if not self.vn_format:
+            count = 1
+        width = max(beam, width)
+        options = {"beam_size": width, "num_hypotheses": min(count, width)}
+        if self.vn_format:
+            options["length_penalty"] = 1.1
+        unique = list(dict.fromkeys(map(tuple, batch)))  # identical lines are decoded once
+        decoded = dict(zip(unique, model.translate_batch(
+            [list(tokens) for tokens in unique], max_decoding_length=_MAX_OUTPUT,
+            max_batch_size=2048, batch_type="tokens", **options)))
+        results = [decoded[tuple(tokens)] for tokens in batch]
         outputs = []
         for text, result in zip(texts, results):
             candidates = []
