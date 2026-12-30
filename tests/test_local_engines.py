@@ -14,6 +14,9 @@ from kotobridge.vn_text import translate_line
 from kotobridge.vntl import model_input
 from kotobridge.vndb import name_pairs
 from kotobridge.ai_review import review_entry
+from kotobridge import autotune
+from kotobridge.autotune import reshape
+from kotobridge.terms import find_terms
 from kotobridge.ct2 import CT2Translator
 
 
@@ -209,3 +212,26 @@ def test_speed_setting_and_identical_lines_decoded_once(tmp_path, monkeypatch, s
     monkeypatch.setattr(translator, "load", lambda: (Model(), Tokenizer(), {}))
     assert translator.translate_many(["a", "a", "b"], "JA", "EN-US") == ["Hi"] * 3
     assert calls == [(2, width)]
+
+
+def test_reshape_keeps_only_the_newest_context():
+    full = "SPK:Sakuno | CTX:a / b / c | G:x=y || JA:はい"
+    assert reshape(full, 1, "bare") == "SPK:Sakuno | CTX:c | G:x=y || JA:はい"
+    assert reshape("JA: はい", 0, "bare") == "はい"
+
+
+def test_autotune_picks_the_setting_that_scores_best():
+    class Model:
+        vn_format, context_lines, fixed_beam, plain = True, 5, 0, "bare"
+
+        def translate_many(self, texts, source, target):
+            return ["Hello there." if self.fixed_beam == 2 else "No." for _ in texts]
+
+    model = Model()
+    results = autotune.run(model, [("やあ", "Hello there.", "")])
+    assert autotune.winner(results)["recipe"]["beam"] == 2
+
+
+def test_names_are_found_by_honorific_and_common_words_are_not():
+    entries = [TranslationEntry.build("栞奈ちゃんとお兄ちゃんはアパートだ。", "a", [i], "Dialogue") for i in range(5)]
+    assert [term for term, _ in find_terms(entries)] == ["栞奈"]

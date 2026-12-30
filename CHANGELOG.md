@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 — Auto-Tune and a new look
+
+- Auto-Tune: tries context length, search width and input style on your model, keeps the best. Works for any model (give it your own pairs).
+- Faster: fewer previous lines in Fast/Balanced, and runaway repeats are cut off early.
+- Plain lines are sent the way 0.6.0 sent them again (Auto-Tune decides).
+- Names: "Find in script" lists likely names and recurring terms.
+- Benchmark button in the main window; paste a benchmark link.
+- New motion-graphics style and animated progress bar.
+
 ## 0.9.0 — Faster, VNDB names, AI review
 
 - `model.bin`: speed setting (Fast / Balanced / Best), int8 on CPU, bigger batches, identical inputs decoded once. Balanced is the new default.

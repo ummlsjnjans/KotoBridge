@@ -4,8 +4,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+import requests
 
 from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
@@ -38,6 +41,23 @@ def load_pairs(path: str) -> list[tuple[str, str]]:
         else:
             cells = row.split("\t")
             pairs.append((cells[0], cells[1] if len(cells) > 1 else ""))
+    return pairs
+
+
+def load_link(link: str) -> list[tuple[str, str]]:
+    """Benchmark pairs from a web link to a TSV or JSONL file."""
+    if not link.startswith("https://"):
+        raise ValueError("Paste a link that starts with https://")
+    link = link.replace("/blob/", "/resolve/" if "huggingface.co" in link else "/raw/")
+    reply = requests.get(link, timeout=60)
+    reply.raise_for_status()
+    suffix = ".jsonl" if link.split("?")[0].endswith((".jsonl", ".json")) else ".tsv"
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"pairs{suffix}"
+        path.write_bytes(reply.content)
+        pairs = load_pairs(str(path))
+    if not any(reference for _, reference in pairs):
+        raise ValueError("That file has no Japanese/English pairs.")
     return pairs
 
 

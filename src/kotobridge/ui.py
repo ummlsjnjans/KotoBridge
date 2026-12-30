@@ -24,7 +24,9 @@ from kotobridge.memory import TranslationMemory
 from kotobridge.quality import check
 from kotobridge import vndb
 from kotobridge.ai_review import review_all
+from kotobridge.motion import KineticProgress
 from kotobridge.review import ReviewDialog
+from kotobridge.terms import find_terms
 from kotobridge.server_llm import DEFAULT_URL, ServerTranslator
 from kotobridge.segments import readable
 from kotobridge.theme import QSS
@@ -174,6 +176,7 @@ class MainWindow(QMainWindow):
         self._writer = ThreadPoolExecutor(max_workers=1)  # one writer, so saves never overlap
         self._write_job = None
         self._build_ui()
+        self.file_tree.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # no edit-box outline around the file names
         self._style()
 
 
@@ -210,7 +213,7 @@ class MainWindow(QMainWindow):
         nav_layout.setContentsMargins(24, 0, 24, 0)
         nav_layout.setSpacing(7)
 
-        mark = QLabel("K")
+        mark = QLabel("訳")
         mark.setObjectName("appMark")
         mark.setFixedSize(34, 34)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -338,7 +341,7 @@ class MainWindow(QMainWindow):
         nav_layout = QHBoxLayout(nav)
         nav_layout.setContentsMargins(18, 0, 18, 0)
         nav_layout.setSpacing(11)
-        mark = QLabel("K")
+        mark = QLabel("訳")
         mark.setObjectName("appMark")
         mark.setFixedSize(29, 29)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -370,6 +373,10 @@ class MainWindow(QMainWindow):
         self.review_button.setObjectName("navButton")
         self.review_button.clicked.connect(self.review)
         nav_layout.addWidget(self.review_button)
+        bench = QPushButton("★ Benchmark")
+        bench.setObjectName("navButton")
+        bench.clicked.connect(lambda: LocalModelDialog(self).exec())
+        nav_layout.addWidget(bench)
         self.saved_label = QLabel("Autosave on")
         self.saved_label.setObjectName("muted")
         nav_layout.addWidget(self.saved_label)
@@ -517,11 +524,11 @@ class MainWindow(QMainWindow):
         progress_row = QHBoxLayout(progress_strip)
         progress_row.setContentsMargins(18, 5, 18, 5)
         progress_row.setSpacing(12)
-        self.progress = QProgressBar()
+        self.progress = KineticProgress()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(5)
+        self.progress.setFixedHeight(48)
         self.status = QLabel("Ready · Original game files are never edited")
         self.status.setObjectName("muted")
         self.status.setMinimumWidth(255)
@@ -2174,6 +2181,28 @@ class MainWindow(QMainWindow):
         vndb_button = QPushButton("Import from VNDB")
         vndb_button.clicked.connect(import_vndb)
         buttons.addWidget(vndb_button)
+
+        def find_in_script():
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                found = find_terms(self.project.entries)
+            finally:
+                QApplication.restoreOverrideCursor()
+            known = {table.item(row, 0).text() for row in range(table.rowCount())}
+            new = [(term, count) for term, count in found if term not in known]
+            for term, count in new:
+                row = table.rowCount()
+                table.insertRow(row)
+                names.append(term)
+                item = QTableWidgetItem(term)
+                item.setToolTip(f"seen {count:,} times")
+                table.setItem(row, 0, item)
+                table.setItem(row, 1, QTableWidgetItem(""))
+            note.setText(f"Added {len(new):,} likely names and terms. Fill the ones that are names; leave others empty.")
+
+        find_button = QPushButton("Find in script")
+        find_button.clicked.connect(find_in_script)
+        buttons.addWidget(find_button)
         save.clicked.connect(dialog.accept)
         buttons.addWidget(fill)
         buttons.addStretch()
@@ -2253,6 +2282,7 @@ class MainWindow(QMainWindow):
         self.translate_button.setEnabled(False)
         self.fix_button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.progress.set_running(True)
         worker = TranslationWorker(
             service, entries, "JA", "EN-US",
             job=lambda progress: (review_all(reviewer, entries, wanted, glossary, service.cancel, progress), len(wanted)))
@@ -2290,6 +2320,7 @@ class MainWindow(QMainWindow):
         self.translate_button.setEnabled(False)
         self.fix_button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.progress.set_running(True)
         worker = TranslationWorker(
             service, self.project.entries, self.source_language.currentData(), self.target_language.currentData(),
             fix=flagged)
@@ -2409,6 +2440,7 @@ class MainWindow(QMainWindow):
         worker.signals.failed.connect(self._translation_failed)
         self._worker = worker
         self.stop_button.setEnabled(True)
+        self.progress.set_running(True)
         self.thread_pool.start(worker)
 
     def _translation_progress(self, done: int, total: int):
@@ -2416,9 +2448,12 @@ class MainWindow(QMainWindow):
         now = time.monotonic()
         rate = done / max(now - self._started, 1e-6)
         left = int((total - done) / max(rate, 1e-6))
-        self.status.setText(f"{done:,} / {total:,} · {rate:.1f} lines/s · {left // 3600}h {left % 3600 // 60:02d}m left")
+        self.status.setText(f"{done:,} / {total:,} · {rate:.1f} blocks/s · {left // 3600}h {left % 3600 // 60:02d}m left")
         if now - self._last_paint >= 1 and self.project is self._run[0]:
             self._last_paint = now
+            done_now = sum(1 for e in self.project.entries if e.target)
+            self.status_buttons["translated"].setText(f"Translated  {done_now:,}")
+            self.status_buttons["pending"].setText(f"Pending  {len(self.project.entries) - done_now:,}")
             editing = self.table.state() == QAbstractItemView.State.EditingState
             if not editing:
                 self.table.blockSignals(True)
@@ -2444,6 +2479,7 @@ class MainWindow(QMainWindow):
         self.translate_button.setEnabled(True)
         self.fix_button.setEnabled(True)
         self.stop_button.setEnabled(False)
+        self.progress.set_running(False)
         memory = self._worker.service.memory if self._worker else None
         if memory:
             memory.close()

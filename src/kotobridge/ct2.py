@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 from kotobridge.local_llm import chrf
-from kotobridge.vn_format import format_src
+from kotobridge.autotune import reshape
 from kotobridge.voxnexus import language_code, parallel_workers
 
 LANGUAGE_TAGS = {
@@ -53,6 +53,9 @@ class CT2Translator:
             )
         self.folder, self.gpu_layers = folder, gpu_layers
         self.speed = speed if speed in SPEEDS else "balanced"
+        # previous lines given to the model, search width override and plain input style (set by Auto-Tune)
+        self.context_lines = {"fast": 1, "balanced": 3, "best": 5}[self.speed]
+        self.fixed_beam, self.plain = 0, "bare"
         self.workers = workers or parallel_workers(os.cpu_count() or 1)
         self.device, self.tokens = "CPU", 0
         # parity.json is written by the VN fine-tuning notebook; its models expect the notebook's input format
@@ -66,7 +69,7 @@ class CT2Translator:
     @property
     def cache_id(self) -> str:
         stat = (self.folder / "model.bin").stat()
-        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}:{self.speed}"
+        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}:{self.speed}:{self.context_lines}:{self.fixed_beam}:{self.plain}"
 
     def load(self):
         global _loaded
@@ -109,8 +112,8 @@ class CT2Translator:
             if tokenizer.token_to_id(tag) is None:
                 raise RuntimeError(f"This model has no language tag {tag}.")
             tags.append(tag)
-        if self.vn_format and not text.startswith(("JA: ", "SPK:")):
-            text = format_src(text)
+        if self.vn_format and self.plain != "bare" and not text.startswith(("JA: ", "SPK:")):
+            text = reshape(text, 0, self.plain)
         # Same input as the reference engine: BOS <src> <tgt> text EOS, on a single line
         body = tokenizer.encode(text.replace("\r", " ").replace("\n", " "), add_special_tokens=False).tokens
         tokens = [*tags, *body[-380:]]  # as in training: drop the oldest context first
@@ -133,6 +136,8 @@ class CT2Translator:
             return []
         model, tokenizer, _ = self.load()
         width, count = SPEEDS[self.speed]
+        if self.fixed_beam:
+            width = count = self.fixed_beam
         if not self.vn_format:
             count = 1
         width = max(beam, width)
@@ -141,7 +146,9 @@ class CT2Translator:
             options["length_penalty"] = 1.1
         unique = list(dict.fromkeys(map(tuple, batch)))  # identical lines are decoded once
         decoded = dict(zip(unique, model.translate_batch(
-            [list(tokens) for tokens in unique], max_decoding_length=_MAX_OUTPUT,
+            [list(tokens) for tokens in unique],
+            # a model stuck repeating itself would otherwise run to the limit and stall the whole batch
+            max_decoding_length=min(_MAX_OUTPUT, 48 + 3 * max(len(t.rsplit("JA:", 1)[-1]) for t in texts)),
             max_batch_size=2048, batch_type="tokens", **options)))
         results = [decoded[tuple(tokens)] for tokens in batch]
         outputs = []
