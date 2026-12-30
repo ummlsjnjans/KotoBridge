@@ -51,8 +51,9 @@ class TuneJob(QThread):
     result = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, translator, rows):
+    def __init__(self, translator, rows, check=()):
         super().__init__()
+        self.check = check
         self.translator, self.rows, self.cancel = translator, rows, threading.Event()
 
     def run(self):
@@ -60,7 +61,7 @@ class TuneJob(QThread):
             if hasattr(self.translator, "load"):
                 self.translator.load()
             self.result.emit(autotune.run(
-                self.translator, self.rows, cancel=self.cancel,
+                self.translator, self.rows, cancel=self.cancel, check=self.check,
                 progress=lambda done, total, r: self.step.emit(done, total, f"score {r['score']:.1f}")))
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -221,18 +222,22 @@ class LocalModelDialog(QDialog):
         try:
             self.save()
             translator = make_translator()
+            check = []
             try:
                 if not getattr(translator, "vn_format", False):
                     raise ValueError("this model does not use the VNTL input format")
                 rows = download(Path.home() / ".kotobridge" / "vntl-lines.json")
-                lines = [(*model_input(row["prompt"]), row["expected"]) for row in rows[::4]]
-                lines = [(source, expected, prefix) for source, prefix, expected in lines]
+                def sample(start):
+                    picked = [(model_input(row["prompt"]), row["expected"]) for row in rows[start::4]]
+                    return [(source, expected, prefix) for (source, prefix), expected in picked]
+
+                lines, check = sample(0), sample(2)
             except (OSError, ValueError, RuntimeError, requests.RequestException):
                 lines = [(source, reference, "") for source, reference in self.pairs if reference]
         except Exception as exc:
             QMessageBox.warning(self, "Auto-Tune", str(exc))
             return
-        self.job = TuneJob(translator, lines)
+        self.job = TuneJob(translator, lines, check)
         self.job.step.connect(lambda done, total, text: self.setWindowTitle(f"Auto-Tune {done}/{total} · {text}"))
         self.job.failed.connect(lambda message: QMessageBox.warning(self, "Auto-Tune", message))
         self.job.result.connect(lambda results, count=len(lines): self.tuned(results, count))
@@ -247,10 +252,12 @@ class LocalModelDialog(QDialog):
             return
         best = autotune.winner(results)
         settings().setValue(autotune.model_key(self.path.text().strip()), autotune.dumps(best["recipe"]))
-        table = "\n".join(f"{r['score']:5.1f}  {r['seconds']:6.1f}s  {autotune.label(r['recipe'])}" for r in results)
+        per_line = best["seconds"] / max(count, 1)
+        table = "\n".join(f"{r['score']:5.1f}  {r['seconds']:6.1f}s  {'✓ ' if r.get('checked') else ''}{autotune.label(r['recipe'])}" for r in results)
         QMessageBox.information(
             self, "Auto-Tune",
             f"Saved for this model: {autotune.label(best['recipe'])}\n\n"
+            f"About {per_line:.2f} s per sentence on this PC. ✓ = confirmed on a second set of lines.\n\n"
             f"score  time  settings ({count} lines, chrF)\n{table}")
 
     def vntl(self):

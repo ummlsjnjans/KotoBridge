@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 — Calmer window, deeper Auto-Tune
+
+- Auto-Tune refines its first winner (candidate voting, length and repeat penalties) and re-checks the top three on other lines.
+- More > Fill from translated lines: reuse a CSV/TSV of finished translations.
+- Quieter look and a thin progress line.
+
 ## 0.10.0 — Auto-Tune and a new look
 
 - Auto-Tune: tries context length, search width and input style on your model, keeps the best. Works for any model (give it your own pairs).
