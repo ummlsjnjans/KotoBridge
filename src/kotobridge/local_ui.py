@@ -34,7 +34,7 @@ def make_translator():
     if not path:
         raise ValueError("Choose a model first (Local model button).")
     if model_folder(path):
-        return CT2Translator(path, gpu)
+        return CT2Translator(path, gpu, speed=s.value("ct2/speed", "balanced"))
     if engine_for(path) == "voxnexus":
         return VoxNexusTranslator(path, gpu)
     return GGUFTranslator(path, s.value("gguf/style", "auto"), s.value("gguf/ctx", 4096, int),
@@ -99,10 +99,19 @@ class LocalModelDialog(QDialog):
                               ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
         self.form = form
+        self.speed = QComboBox()
+        self.speed.addItem("Fast (one attempt per line)", "fast")
+        self.speed.addItem("Balanced (recommended)", "balanced")
+        self.speed.addItem("Best quality (slowest, like your notebook)", "best")
+        self.speed.setCurrentIndex(max(0, self.speed.findData(s.value("ct2/speed", "balanced"))))
+        form.addRow("model.bin speed", self.speed)
         self.server_url = QLineEdit(s.value("server/url", DEFAULT_URL))
         self.server_model = QLineEdit(s.value("server/model", ""))
         self.server_model.setPlaceholderText("Leave empty to use the model file above. Example: qwen3:8b")
         form.addRow("Ollama / LM Studio model", self.server_model)
+        self.reviewer_model = QLineEdit(s.value("server/reviewer", ""))
+        self.reviewer_model.setPlaceholderText("Optional second pass (More > AI review). Example: qwen3:8b")
+        form.addRow("AI reviewer model", self.reviewer_model)
         form.addRow("Server address", self.server_url)
         self.path.textChanged.connect(self.show_relevant)
         self.show_relevant()
@@ -149,6 +158,8 @@ class LocalModelDialog(QDialog):
             s.setValue(f"gguf/{key}", value)
         s.setValue("server/model", self.server_model.text().strip())
         s.setValue("server/url", self.server_url.text().strip())
+        s.setValue("ct2/speed", self.speed.currentData())
+        s.setValue("server/reviewer", self.reviewer_model.text().strip())
 
     def test(self):
         self.prefixes = []

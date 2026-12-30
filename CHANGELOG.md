@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — Faster, VNDB names, AI review
+
+- `model.bin`: speed setting (Fast / Balanced / Best), int8 on CPU, bigger batches, identical inputs decoded once. Balanced is the new default.
+- Names: import a game's characters from VNDB.
+- AI review: a chat model in Ollama or LM Studio corrects drafts, keeping control codes.
+- Large projects react faster after edits.
+
 ## 0.8.0 — Script blocks, review screen, any model, new look
 
 - Fixed: long script blocks were sent as one input and cut off. Each message is now translated on its own; furigana is dropped, control codes kept.

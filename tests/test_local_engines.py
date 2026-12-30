@@ -12,6 +12,8 @@ from kotobridge.quality import check
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
 from kotobridge.vntl import model_input
+from kotobridge.vndb import name_pairs
+from kotobridge.ai_review import review_entry
 from kotobridge.ct2 import CT2Translator
 
 
@@ -164,3 +166,46 @@ def test_vntl_prompt_is_turned_into_the_training_input():
     prompt = ("<<METADATA>>\nName: Sato Hana (佐藤 花) | Gender: Female\n<<TRANSLATE>>\n<<JAPANESE>>\nやあ\n"
               "<<ENGLISH>>\nHi.</s>\n<<JAPANESE>>\n花「元気？」\n<<ENGLISH>>\n")
     assert model_input(prompt) == ("SPK:Hana | CTX:Hi. | G:花=Hana || JA:「元気？」", "[Hana]: ")
+
+
+def test_ai_review_changes_words_but_never_codes():
+    class Reviewer:
+        def _ask(self, system, user):
+            return "Better." if "やあ" in user else "Bye."
+
+    entries = [TranslationEntry.build("やあ\\a\\6\nまたね\\a\\6", "a", [0], "Dialogue")]
+    entries[0].target = "Yo.\\a\\6\nBye.\\a\\6"
+    assert review_entry(Reviewer(), entries, 0, {}) == "Better.\\a\\6\nBye.\\a\\6"
+
+
+def test_vndb_names_are_split_into_family_and_given():
+    assert name_pairs("芦原 栞奈", "Ashihara Kanna") == {
+        "芦原栞奈": "Ashihara Kanna", "芦原 栞奈": "Ashihara Kanna", "芦原": "Ashihara", "栞奈": "Kanna"}
+
+
+@pytest.mark.parametrize("speed, width", [("fast", 1), ("balanced", 2), ("best", 4)])
+def test_speed_setting_and_identical_lines_decoded_once(tmp_path, monkeypatch, speed, width):
+    for name in ("model.bin", "tokenizer.json"):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "config.json").write_text("{}")
+    calls = []
+
+    class Tokenizer:
+        def token_to_id(self, token):
+            return 1
+
+        def encode(self, text, add_special_tokens):
+            return SimpleNamespace(tokens=[text])
+
+        def decode(self, ids, skip_special_tokens):
+            return "Hi"
+
+    class Model:
+        def translate_batch(self, batch, **options):
+            calls.append((len(batch), options["beam_size"]))
+            return [SimpleNamespace(hypotheses=[["Hi"]]) for _ in batch]
+
+    translator = CT2Translator(str(tmp_path / "model.bin"), speed=speed)
+    monkeypatch.setattr(translator, "load", lambda: (Model(), Tokenizer(), {}))
+    assert translator.translate_many(["a", "a", "b"], "JA", "EN-US") == ["Hi"] * 3
+    assert calls == [(2, width)]

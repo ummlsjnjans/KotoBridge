@@ -8,6 +8,7 @@ from kotobridge.models import TranslationEntry
 from kotobridge.placeholders import protect_placeholders
 from kotobridge.providers import Translator
 from kotobridge.quality import check
+from kotobridge.segments import readable
 from kotobridge.vn_scenes import translate_scenes
 from kotobridge.vn_text import translate_line
 
@@ -87,7 +88,8 @@ class TranslationService:
                     key = (entry.source, entry.context, window if uses_context else "")
                     group.append((entry, window, key))
                     if key not in done and key not in running:
-                        running[key] = pool.submit(self._one_line, entry, window, source_language, target_language)
+                        running[key] = pool.submit(
+                            self._one_line, entry, readable(window)[-1500:], source_language, target_language)
                 for entry, window, key in group:
                     try:
                         target = done[key] if key in done else running[key].result()

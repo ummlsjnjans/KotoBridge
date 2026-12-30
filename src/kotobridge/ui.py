@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import time
+
+import requests
 from concurrent.futures import ThreadPoolExecutor
 import sys
 from pathlib import Path, PurePosixPath
@@ -20,7 +22,10 @@ from PySide6.QtWidgets import (
 
 from kotobridge.memory import TranslationMemory
 from kotobridge.quality import check
+from kotobridge import vndb
+from kotobridge.ai_review import review_all
 from kotobridge.review import ReviewDialog
+from kotobridge.server_llm import DEFAULT_URL, ServerTranslator
 from kotobridge.segments import readable
 from kotobridge.theme import QSS
 from kotobridge.project import Project
@@ -67,8 +72,9 @@ class WorkerSignals(QObject):
 
 
 class TranslationWorker(QRunnable):
-    def __init__(self, service: TranslationService, entries, source: str, target: str, fix=None):
+    def __init__(self, service: TranslationService, entries, source: str, target: str, fix=None, job=None):
         super().__init__()
+        self.job = job
         self.fix = fix
         self.service = service
         self.entries = entries
@@ -79,6 +85,9 @@ class TranslationWorker(QRunnable):
     def run(self):
         try:
             progress = lambda done, total: self.signals.progress.emit(done, total)  # noqa: E731
+            if self.job is not None:
+                self.signals.finished.emit(self.job(progress))
+                return
             if self.fix is not None:
                 self.signals.finished.emit(
                     self.service.improve(self.fix, self.source, self.target, progress, entries=self.entries))
@@ -480,6 +489,7 @@ class MainWindow(QMainWindow):
         for label, callback in (
             ("Import translations (.kbpatch)", self.import_patch),
             ("Translate everything again…", self.retranslate_all),
+            ("AI review (second model)…", self.ai_review),
             ("Inspect archive formats…", self.inspect_archives_dialog),
             ("Browse archive contents…", self.browse_archive_contents_dialog),
             ("Edit glossary and style guide…", self.edit_glossary),
@@ -1826,18 +1836,14 @@ class MainWindow(QMainWindow):
         for entry in self.project.entries:
             values = file_counts.setdefault(entry.file, [0, 0])
             values[1] += 1
-            if entry.target.strip():
+            if entry.target and not entry.target.isspace():
                 values[0] += 1
-
-            parts = PurePosixPath(entry.file).parts
-            prefix: list[str] = []
-            for part in parts[:-1]:
-                prefix.append(part)
-                folder_key = "/".join(prefix)
-                counts = folder_counts.setdefault(folder_key, [0, 0])
-                counts[1] += 1
-                if entry.target.strip():
-                    counts[0] += 1
+        for name, (done, total) in file_counts.items():  # per file, not per line: paths are slow to parse
+            parts = PurePosixPath(name).parts
+            for depth in range(1, len(parts)):
+                counts = folder_counts.setdefault("/".join(parts[:depth]), [0, 0])
+                counts[0] += done
+                counts[1] += total
 
         translated_all = sum(value[0] for value in file_counts.values())
         total_all = sum(value[1] for value in file_counts.values())
@@ -2133,6 +2139,41 @@ class MainWindow(QMainWindow):
                 QApplication.restoreOverrideCursor()
 
         fill.clicked.connect(suggest)
+
+        def import_vndb():
+            title, ok = QInputDialog.getText(
+                dialog, "Import from VNDB", "Game title (only this is sent to vndb.org):",
+                text=self.project.project_name)
+            if not ok or not title.strip():
+                return
+            try:
+                found = vndb.search(title.strip())
+                if not found:
+                    QMessageBox.information(dialog, "VNDB", "No game with that title was found.")
+                    return
+                labels = [f"{name}  [{vn_id}]" for vn_id, name in found]
+                label, ok = QInputDialog.getItem(dialog, "VNDB", "Which game?", labels, 0, False)
+                if not ok:
+                    return
+                pairs = vndb.characters(found[labels.index(label)][0])
+            except (requests.RequestException, KeyError, ValueError) as exc:
+                QMessageBox.warning(dialog, "VNDB", f"Could not get the names: {exc}")
+                return
+            known = {table.item(row, 0).text(): row for row in range(table.rowCount())}
+            for japanese, english in pairs.items():
+                row = known.get(japanese)
+                if row is None:
+                    row = table.rowCount()
+                    table.insertRow(row)
+                    names.append(japanese)
+                    table.setItem(row, 0, QTableWidgetItem(japanese))
+                    table.setItem(row, 1, QTableWidgetItem(""))
+                table.item(row, 1).setText(english)
+            note.setText(f"{len(pairs):,} names from VNDB. Check them, then press Use these names.")
+
+        vndb_button = QPushButton("Import from VNDB")
+        vndb_button.clicked.connect(import_vndb)
+        buttons.addWidget(vndb_button)
         save.clicked.connect(dialog.accept)
         buttons.addWidget(fill)
         buttons.addStretch()
@@ -2184,8 +2225,48 @@ class MainWindow(QMainWindow):
             self.status.setText("Nothing to review yet. Translate first.")
             return
         ReviewDialog(self, queue).exec()
-        self._problem_cache.clear()
         self._refresh_table()
+
+    def ai_review(self):
+        """A chat model on this PC reads each draft against the Japanese and corrects it."""
+        if not self.project or self._worker:
+            return
+        model = local_settings().value("server/reviewer", "")
+        if not model:
+            QMessageBox.information(
+                self, "AI review",
+                "Install Ollama or LM Studio, then type a chat model's name under Model settings > AI reviewer model.")
+            return
+        entries = self.project.entries
+        drafts = [i for i, e in enumerate(entries) if e.status == "translated" and e.target.strip()]
+        flagged = [i for i in drafts if self._problems(entries[i])]
+        which = [f"Only lines flagged by Check ({len(flagged):,})", f"Every machine translation ({len(drafts):,}, slow)"]
+        choice, ok = QInputDialog.getItem(self, "AI review", "What should the reviewer read?", which, 0, False)
+        wanted = flagged if choice == which[0] else drafts
+        if not ok or not wanted:
+            return
+        reviewer = ServerTranslator(local_settings().value("server/url", DEFAULT_URL), model)
+        service = TranslationService(reviewer, glossary=self.project.glossary)
+        glossary = dict(self.project.glossary)
+        self._run = (self.project, self.project_file)
+        self._last_paint = self._last_save = self._started = time.monotonic()
+        self.translate_button.setEnabled(False)
+        self.fix_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        worker = TranslationWorker(
+            service, entries, "JA", "EN-US",
+            job=lambda progress: (review_all(reviewer, entries, wanted, glossary, service.cancel, progress), len(wanted)))
+        worker.signals.progress.connect(self._translation_progress)
+        worker.signals.finished.connect(self._review_finished)
+        worker.signals.failed.connect(self._translation_failed)
+        self._worker = worker
+        self.thread_pool.start(worker)
+
+    def _review_finished(self, result):
+        changed, total = result
+        self._problem_cache.clear()
+        self._end_run()
+        self.status.setText(f"AI review read {total:,} lines and changed {changed:,}")
 
     def check_and_fix(self):
         if not self.project or self._worker:
