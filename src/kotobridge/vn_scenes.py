@@ -63,9 +63,9 @@ class _Line:
         self.todo.append(text)
         return text
 
-    def source(self, context) -> str:
+    def source(self, context, keep: int = 5) -> str:
         text = self.todo[-1]
-        return format_src(text, self.name, list(context), pick_glossary(text, self.speaker, self.glossary))
+        return format_src(text, self.name, list(context)[-keep:] if keep else [], pick_glossary(text, self.speaker, self.glossary))
 
     def result(self) -> str | None:
         def lookup(text):
@@ -98,7 +98,7 @@ def translate_scenes(entries, wanted, translator, glossary, source_language, tar
                 else:  # only codes or punctuation: nothing for the model
                     finish(line.index, line.result())
             if block["line"]:
-                step.append((block, block["line"].source(block["context"])))
+                step.append((block, block["line"].source(block["context"], getattr(translator, "context_lines", 5))))
         if step:
             results = translator.translate_many(
                 [source for _, source in step], source_language, target_language, glossary=glossary, beam=beam)

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import csv
+import json
+import threading
 import time
 
 import requests
@@ -14,7 +16,8 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from kotobridge.bench import SAMPLES, load_pairs
+from kotobridge import autotune
+from kotobridge.bench import SAMPLES, load_link, load_pairs
 from kotobridge.vntl import download, model_input
 from kotobridge.ct2 import CT2Translator, model_folder
 from kotobridge.gguf_info import engine_for
@@ -34,11 +37,33 @@ def make_translator():
     if not path:
         raise ValueError("Choose a model first (Local model button).")
     if model_folder(path):
-        return CT2Translator(path, gpu, speed=s.value("ct2/speed", "balanced"))
+        translator = CT2Translator(path, gpu, speed=s.value("ct2/speed", "balanced"))
+        autotune.apply(translator, json.loads(s.value(autotune.model_key(path), "{}")))
+        return translator
     if engine_for(path) == "voxnexus":
         return VoxNexusTranslator(path, gpu)
     return GGUFTranslator(path, s.value("gguf/style", "auto"), s.value("gguf/ctx", 4096, int),
                           gpu, s.value("gguf/temp", 0.0, float))
+
+
+class TuneJob(QThread):
+    step = Signal(int, int, str)
+    result = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, translator, rows):
+        super().__init__()
+        self.translator, self.rows, self.cancel = translator, rows, threading.Event()
+
+    def run(self):
+        try:
+            if hasattr(self.translator, "load"):
+                self.translator.load()
+            self.result.emit(autotune.run(
+                self.translator, self.rows, cancel=self.cancel,
+                progress=lambda done, total, r: self.step.emit(done, total, f"score {r['score']:.1f}")))
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class Job(QThread):
@@ -99,6 +124,10 @@ class LocalModelDialog(QDialog):
                               ("GPU layers (-1 = all, 0 = CPU)", self.gpu), ("Temperature", self.temp)):
             form.addRow(label, widget)
         self.form = form
+        self.link = QLineEdit()
+        self.link.setPlaceholderText("Paste a benchmark link (VNTL leaderboard page, or a .tsv / .jsonl file) and press Enter")
+        self.link.returnPressed.connect(self.load_link)
+        form.addRow("Benchmark link", self.link)
         self.speed = QComboBox()
         self.speed.addItem("Fast (one attempt per line)", "fast")
         self.speed.addItem("Balanced (recommended)", "balanced")
@@ -122,7 +151,7 @@ class LocalModelDialog(QDialog):
         layout.addLayout(buttons)
         self.actions = []
         for label, slot in (("Test line", self.test), ("Run benchmark", self.benchmark),
-                            ("Load benchmark file…", self.load_file), ("VNTL benchmark", self.vntl), ("Export CSV…", self.export),
+                            ("Load benchmark file…", self.load_file), ("VNTL benchmark", self.vntl), ("★ Auto-Tune", self.auto_tune), ("Export CSV…", self.export),
                             ("Stop", self.stop), ("Save and close", self.accept)):
             button = QPushButton(label)
             button.setAutoDefault(False)
@@ -170,6 +199,60 @@ class LocalModelDialog(QDialog):
         self.prefixes = []
         self.start(self.pairs)
 
+    def load_link(self):
+        link = self.link.text().strip()
+        if not link:
+            return
+        if "lmg-anon/vntl" in link and not link.endswith((".tsv", ".jsonl", ".txt")):
+            self.vntl()
+            return
+        try:
+            pairs = load_link(link)
+        except (OSError, ValueError, requests.RequestException) as exc:
+            QMessageBox.warning(self, "Benchmark link", f"Could not use that link: {exc}")
+            return
+        self.pairs = pairs
+        self.benchmark()
+
+    def auto_tune(self):
+        """Measure which settings work best for the chosen model, then keep them."""
+        if self.job and self.job.isRunning():
+            return
+        try:
+            self.save()
+            translator = make_translator()
+            try:
+                if not getattr(translator, "vn_format", False):
+                    raise ValueError("this model does not use the VNTL input format")
+                rows = download(Path.home() / ".kotobridge" / "vntl-lines.json")
+                lines = [(*model_input(row["prompt"]), row["expected"]) for row in rows[::4]]
+                lines = [(source, expected, prefix) for source, prefix, expected in lines]
+            except (OSError, ValueError, RuntimeError, requests.RequestException):
+                lines = [(source, reference, "") for source, reference in self.pairs if reference]
+        except Exception as exc:
+            QMessageBox.warning(self, "Auto-Tune", str(exc))
+            return
+        self.job = TuneJob(translator, lines)
+        self.job.step.connect(lambda done, total, text: self.setWindowTitle(f"Auto-Tune {done}/{total} · {text}"))
+        self.job.failed.connect(lambda message: QMessageBox.warning(self, "Auto-Tune", message))
+        self.job.result.connect(lambda results, count=len(lines): self.tuned(results, count))
+        for button in self.actions:
+            button.setEnabled(button.text() == "Stop")
+        self.job.finished.connect(lambda: [b.setEnabled(True) for b in self.actions])
+        self.setWindowTitle("Auto-Tune: loading the model…")
+        self.job.start()
+
+    def tuned(self, results, count):
+        if not results:
+            return
+        best = autotune.winner(results)
+        settings().setValue(autotune.model_key(self.path.text().strip()), autotune.dumps(best["recipe"]))
+        table = "\n".join(f"{r['score']:5.1f}  {r['seconds']:6.1f}s  {autotune.label(r['recipe'])}" for r in results)
+        QMessageBox.information(
+            self, "Auto-Tune",
+            f"Saved for this model: {autotune.label(best['recipe'])}\n\n"
+            f"score  time  settings ({count} lines, chrF)\n{table}")
+
     def vntl(self):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -202,7 +285,7 @@ class LocalModelDialog(QDialog):
         self.job.failed.connect(lambda message: QMessageBox.warning(self, "Model error", message))
         self.job.finished.connect(lambda: [b.setEnabled(True) for b in self.actions])
         for button in self.actions:
-            button.setEnabled(False)
+            button.setEnabled(button.text() == "Stop")
         self.setWindowTitle("Loading model and translating…")
         self.job.start()
 
@@ -249,6 +332,8 @@ class LocalModelDialog(QDialog):
     def stop(self):
         if self.job:
             self.job.requestInterruption()
+            if isinstance(self.job, TuneJob):
+                self.job.cancel.set()
 
     def done(self, result):
         if self.job and self.job.isRunning():
