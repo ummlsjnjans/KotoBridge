@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import csv
 import time
 
 import requests
@@ -25,6 +26,7 @@ from kotobridge.quality import check
 from kotobridge import vndb
 from kotobridge.ai_review import review_all
 from kotobridge.motion import KineticProgress
+from kotobridge.import_lines import fill, read_table
 from kotobridge.review import ReviewDialog
 from kotobridge.terms import find_terms
 from kotobridge.server_llm import DEFAULT_URL, ServerTranslator
@@ -497,6 +499,7 @@ class MainWindow(QMainWindow):
             ("Import translations (.kbpatch)", self.import_patch),
             ("Translate everything again…", self.retranslate_all),
             ("AI review (second model)…", self.ai_review),
+            ("Fill from translated lines (CSV/TSV)…", self.import_lines),
             ("Inspect archive formats…", self.inspect_archives_dialog),
             ("Browse archive contents…", self.browse_archive_contents_dialog),
             ("Edit glossary and style guide…", self.edit_glossary),
@@ -528,7 +531,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(48)
+        self.progress.setFixedHeight(6)
         self.status = QLabel("Ready · Original game files are never edited")
         self.status.setObjectName("muted")
         self.status.setMinimumWidth(255)
@@ -2255,6 +2258,27 @@ class MainWindow(QMainWindow):
             return
         ReviewDialog(self, queue).exec()
         self._refresh_table()
+
+    def import_lines(self):
+        """Use lines that are already translated; they also become context for the model."""
+        if not self.project or self._worker:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Translated lines (japanese, english)", "", "Tables (*.csv *.tsv *.txt)")
+        if not path:
+            return
+        try:
+            known = read_table(path)
+        except (OSError, UnicodeError, csv.Error) as exc:
+            QMessageBox.warning(self, "Import", str(exc))
+            return
+        filled = fill(self.project.entries, known)
+        self._problem_cache.clear()
+        self._refresh_table()
+        self._save_project_quietly()
+        QMessageBox.information(
+            self, "Import",
+            f"{len(known):,} translated lines read. {filled:,} script blocks filled completely.\n"
+            "Blocks with any missing line were left for the model.")
 
     def ai_review(self):
         """A chat model on this PC reads each draft against the Japanese and corrects it."""

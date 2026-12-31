@@ -17,6 +17,7 @@ from kotobridge.ai_review import review_entry
 from kotobridge import autotune
 from kotobridge.autotune import reshape
 from kotobridge.terms import find_terms
+from kotobridge.import_lines import fill
 from kotobridge.ct2 import CT2Translator
 
 
@@ -235,3 +236,24 @@ def test_autotune_picks_the_setting_that_scores_best():
 def test_names_are_found_by_honorific_and_common_words_are_not():
     entries = [TranslationEntry.build("栞奈ちゃんとお兄ちゃんはアパートだ。", "a", [i], "Dialogue") for i in range(5)]
     assert [term for term, _ in find_terms(entries)] == ["栞奈"]
+
+
+def test_import_fills_only_complete_blocks_and_keeps_codes():
+    block = TranslationEntry.build("　やあ\\a\\6\nまたね\\a\\6", "a", [0], "Dialogue")
+    partial = TranslationEntry.build("やあ\\a\\6\n知らない\\a\\6", "a", [1], "Dialogue")
+    assert fill([block, partial], {"やあ": "Hi.", "またね": "Bye."}) == 1
+    assert block.target == "　Hi.\\a\\6\nBye.\\a\\6" and block.status == "edited" and not partial.target
+
+
+def test_autotune_refines_the_winner_and_rechecks_it():
+    class Model:
+        vn_format, context_lines, fixed_beam, plain = True, 5, 0, "bare"
+        pool, length_penalty, repeat = 0, 1.1, 1.0
+
+        def translate_many(self, texts, source, target):
+            return ["Hello there." if self.pool == 16 else "Hello." for _ in texts]
+
+    rows = [("やあ", "Hello there.", "")]
+    results = autotune.run(Model(), rows, check=rows)
+    best = autotune.winner(results)
+    assert best["recipe"]["pool"] == 16 and best["checked"]

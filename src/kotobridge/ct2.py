@@ -56,6 +56,8 @@ class CT2Translator:
         # previous lines given to the model, search width override and plain input style (set by Auto-Tune)
         self.context_lines = {"fast": 1, "balanced": 3, "best": 5}[self.speed]
         self.fixed_beam, self.plain = 0, "bare"
+        # candidates to vote between, and decoding penalties (0 / None = the speed setting's default)
+        self.pool, self.length_penalty, self.repeat = 0, 1.1, 1.0
         self.workers = workers or parallel_workers(os.cpu_count() or 1)
         self.device, self.tokens = "CPU", 0
         # parity.json is written by the VN fine-tuning notebook; its models expect the notebook's input format
@@ -69,7 +71,7 @@ class CT2Translator:
     @property
     def cache_id(self) -> str:
         stat = (self.folder / "model.bin").stat()
-        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}:{self.speed}:{self.context_lines}:{self.fixed_beam}:{self.plain}"
+        return f"ct2:{self.folder}:{stat.st_size}:{stat.st_mtime_ns}:{'vn' if self.vn_format else 'plain'}:{self.speed}:{self.context_lines}:{self.fixed_beam}:{self.plain}:{self.pool}:{self.length_penalty}:{self.repeat}"
 
     def load(self):
         global _loaded
@@ -141,9 +143,13 @@ class CT2Translator:
         if not self.vn_format:
             count = 1
         width = max(beam, width)
+        if self.pool and self.vn_format:
+            width, count = max(width, self.pool), self.pool
         options = {"beam_size": width, "num_hypotheses": min(count, width)}
         if self.vn_format:
-            options["length_penalty"] = 1.1
+            options["length_penalty"] = self.length_penalty
+        if self.repeat != 1.0:
+            options["repetition_penalty"] = self.repeat
         unique = list(dict.fromkeys(map(tuple, batch)))  # identical lines are decoded once
         decoded = dict(zip(unique, model.translate_batch(
             [list(tokens) for tokens in unique],
