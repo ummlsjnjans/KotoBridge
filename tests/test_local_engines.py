@@ -12,7 +12,8 @@ from kotobridge.quality import check
 from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
 from kotobridge.vntl import model_input
-from kotobridge.vndb import name_pairs
+from kotobridge.vndb import name_pairs, vn_id
+from kotobridge.furigana import names_from_furigana, romaji
 from kotobridge.ai_review import review_entry
 from kotobridge import autotune
 from kotobridge.autotune import reshape
@@ -275,3 +276,15 @@ def test_chat_model_translates_a_scene_and_is_asked_again_for_skipped_lines():
     assert service.translate_entries(entries, "JA", "EN-US")[0] == 2
     assert [e.target for e in entries] == ["Morning.\\a\\6", "Yes."]
     assert "Sakuno (female)" in Chat.calls[0][0] and "1. [Sakuno] おはよう\n2. はい" in Chat.calls[0][1]
+
+
+def test_full_names_are_read_from_furigana():
+    entry = TranslationEntry.build("\\a\\1水本\nみずもと\\0\\a\\1杏理\nあんり\\0がいた。\\a\\1贅沢\nぜいたく\\0だ", "a", [0], "Dialogue")
+    assert names_from_furigana([entry]) == {"水本杏理": "Mizumoto Anri", "水本": "Mizumoto", "杏理": "Anri"}
+    assert [romaji(k) for k in ("きょうこ", "しゅんじ", "まっちゃ")] == ["Kyouko", "Shunji", "Matcha"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("https://vndb.org/v12345", "v12345"), ("vndb.org/v7/chars", "v7"), ("v99", "v99"), ("Kamiyu", None)])
+def test_vndb_link_or_id(text, expected):
+    assert vn_id(text) == expected

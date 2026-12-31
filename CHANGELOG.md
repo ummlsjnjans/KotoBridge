@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 — Names from furigana, VNDB links
+
+- Names > Find in script reads full names from the script's furigana and fills in the English.
+- Import from VNDB accepts a link or id.
+- Auto-Tune shows second-set scores separately.
+
 ## 0.12.0 — Scene translation with chat models
 
 - GGUF chat models (prompt format Automatic) and Ollama / LM Studio models translate about 20 lines per request, with the cast's genders, glossary and previous lines. Skipped lines are asked again.
