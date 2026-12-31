@@ -1,6 +1,8 @@
 """Character names for a game from vndb.org (only the title is sent)."""
 from __future__ import annotations
 
+import re
+
 import requests
 
 API = "https://api.vndb.org/kana"
@@ -23,7 +25,15 @@ def name_pairs(original: str, romanized: str) -> dict[str, str]:
     return pairs
 
 
+def vn_id(text: str) -> str | None:
+    """The game id in a VNDB link or typed id such as v12345, else None."""
+    match = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:vndb\.org/)?(v\d+)(?:[/?#.].*)?", text.strip())
+    return match[1] if match else None
+
+
 def search(title: str) -> list[tuple[str, str]]:
+    if vn_id(title):
+        return [(vn_id(title), "Linked game")]
     return [(item["id"], item["title"]) for item in _query(
         "vn", {"filters": ["search", "=", title], "fields": "title", "sort": "searchrank", "results": 8})]
 

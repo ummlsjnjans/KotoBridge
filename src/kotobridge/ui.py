@@ -27,6 +27,7 @@ from kotobridge import vndb
 from kotobridge.ai_review import review_all
 from kotobridge.motion import KineticProgress
 from kotobridge.import_lines import fill, read_table
+from kotobridge.furigana import names_from_furigana
 from kotobridge.review import ReviewDialog
 from kotobridge.terms import find_terms
 from kotobridge.server_llm import DEFAULT_URL, ServerTranslator
@@ -2152,7 +2153,7 @@ class MainWindow(QMainWindow):
 
         def import_vndb():
             title, ok = QInputDialog.getText(
-                dialog, "Import from VNDB", "Game title (only this is sent to vndb.org):",
+                dialog, "Import from VNDB", "Paste the VNDB link, or type the title (only this is sent to vndb.org):",
                 text=self.project.project_name)
             if not ok or not title.strip():
                 return
@@ -2193,16 +2194,18 @@ class MainWindow(QMainWindow):
             finally:
                 QApplication.restoreOverrideCursor()
             known = {table.item(row, 0).text() for row in range(table.rowCount())}
+            read = names_from_furigana(self.project.entries)
+            found = [(term, 0) for term in read] + [(t, c) for t, c in found if t not in read]
             new = [(term, count) for term, count in found if term not in known]
             for term, count in new:
                 row = table.rowCount()
                 table.insertRow(row)
                 names.append(term)
                 item = QTableWidgetItem(term)
-                item.setToolTip(f"seen {count:,} times")
+                item.setToolTip("name from the script's furigana" if term in read else f"seen {count:,} times")
                 table.setItem(row, 0, item)
-                table.setItem(row, 1, QTableWidgetItem(""))
-            note.setText(f"Added {len(new):,} likely names and terms. Fill the ones that are names; leave others empty.")
+                table.setItem(row, 1, QTableWidgetItem(read.get(term, "")))
+            note.setText(f"Added {len(new):,} names and terms; {len(read):,} were read from furigana. Check them, then press Use these names.")
 
         find_button = QPushButton("Find in script")
         find_button.clicked.connect(find_in_script)

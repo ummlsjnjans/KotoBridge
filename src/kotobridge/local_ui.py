@@ -253,11 +253,11 @@ class LocalModelDialog(QDialog):
         best = autotune.winner(results)
         settings().setValue(autotune.model_key(self.path.text().strip()), autotune.dumps(best["recipe"]))
         per_line = best["seconds"] / max(count, 1)
-        table = "\n".join(f"{r['score']:5.1f}  {r['seconds']:6.1f}s  {'✓ ' if r.get('checked') else ''}{autotune.label(r['recipe'])}" for r in results)
+        table = "\n".join(f"{r['score']:5.1f}  {r['seconds']:6.1f}s  {autotune.label(r['recipe'])}{f"  [second set: {r['second']:.1f}]" if 'second' in r else ''}" for r in results)
         QMessageBox.information(
             self, "Auto-Tune",
             f"Saved for this model: {autotune.label(best['recipe'])}\n\n"
-            f"About {per_line:.2f} s per sentence on this PC. ✓ = confirmed on a second set of lines.\n\n"
+            f"About {per_line:.2f} s per sentence on this PC. The top three were also run on a second, different set.\n\n"
             f"score  time  settings ({count} lines, chrF)\n{table}")
 
     def vntl(self):

@@ -115,10 +115,10 @@ def run(translator, rows: list[tuple[str, str, str]], progress=None, cancel=None
         leaders = results[:3]
         for leader in leaders:
             again = _measure(translator, leader["recipe"], check)
-            leader["score"] = (leader["score"] * len(rows) + again["score"] * len(check)) / (len(rows) + len(check))
+            leader["second"] = again["score"]
             leader["checked"] = True
             step(leader)
-        leaders.sort(key=lambda r: -r["score"])
+        leaders.sort(key=lambda r: -(r["score"] + r["second"]))
         results = leaders + results[3:]
     return results
 
@@ -126,8 +126,11 @@ def run(translator, rows: list[tuple[str, str, str]], progress=None, cancel=None
 def winner(results: list[dict]) -> dict:
     """The fastest recipe within half a point of the best score (among the double-checked ones, if any)."""
     results = [r for r in results if r.get("checked")] or results
-    best = results[0]["score"]
-    return min((r for r in results if r["score"] >= best - 0.5), key=lambda r: r["seconds"])
+    def total(result):
+        return (result["score"] + result.get("second", result["score"])) / 2
+
+    best = max(map(total, results))
+    return min((r for r in results if total(r) >= best - 0.5), key=lambda r: r["seconds"])
 
 
 def dumps(recipe: dict) -> str:
