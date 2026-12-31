@@ -28,10 +28,26 @@ def search(title: str) -> list[tuple[str, str]]:
         "vn", {"filters": ["search", "=", title], "fields": "title", "sort": "searchrank", "results": 8})]
 
 
-def characters(vn_id: str) -> dict[str, str]:
+def _sex(item: dict) -> str:
+    value = item.get("sex") or item.get("gender")
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return {"m": "male", "f": "female"}.get(value, "")
+
+
+def characters(vn_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(Japanese name -> English, Japanese name -> female/male) for one game."""
+    query = {"filters": ["vn", "=", ["id", "=", vn_id]], "results": 100}
+    try:
+        results = _query("character", {**query, "fields": "name,original,sex"})
+    except requests.HTTPError:  # older API versions call the field gender
+        results = _query("character", {**query, "fields": "name,original,gender"})
     names: dict[str, str] = {}
-    for item in _query("character", {
-            "filters": ["vn", "=", ["id", "=", vn_id]], "fields": "name,original", "results": 100}):
+    sexes: dict[str, str] = {}
+    for item in results:
         if item.get("original") and item.get("name"):
-            names.update(name_pairs(item["original"], item["name"]))
-    return names
+            pairs = name_pairs(item["original"], item["name"])
+            names.update(pairs)
+            if _sex(item):
+                sexes.update(dict.fromkeys(pairs, _sex(item)))
+    return names, sexes

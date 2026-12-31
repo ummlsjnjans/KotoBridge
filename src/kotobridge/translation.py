@@ -8,6 +8,7 @@ from kotobridge.models import TranslationEntry
 from kotobridge.placeholders import protect_placeholders
 from kotobridge.providers import Translator
 from kotobridge.quality import check
+from kotobridge.scene_llm import translate_chat
 from kotobridge.segments import readable
 from kotobridge.vn_scenes import translate_scenes
 from kotobridge.vn_text import translate_line
@@ -20,11 +21,13 @@ class TranslationService:
         memory: TranslationMemory | None = None,
         glossary: dict[str, str] | None = None,
         style_notes: str = "",
+        characters: dict[str, str] | None = None,
     ):
         self.translator = translator
         self.memory = memory
         self.glossary = dict(glossary or {})
         self.style_notes = style_notes
+        self.characters = dict(characters or {})
         self.cancel = threading.Event()
         self.cache_id = getattr(translator, "cache_id", "")
 
@@ -150,6 +153,28 @@ class TranslationService:
                 progress(finished, len(pending))
         return translated
 
+    def _translate_chat(self, entries, pending, source_language, target_language, progress) -> int:
+        translated = finished = 0
+
+        def finish(index, target):
+            nonlocal translated, finished
+            entry = entries[index]
+            finished += 1
+            if target is None:
+                entry.status = "failed"
+            else:
+                entry.target, translated = target, translated + 1
+                entry.status = "translated" if target.strip() else "untranslated"
+                if self.memory and target.strip():
+                    self.memory.put(entry.source, target, source_language, target_language,
+                                    self._memory_context(entry, self._context_window(entries, index)))
+            if progress:
+                progress(finished, len(pending))
+
+        translate_chat(entries, [index for index, _ in pending], self.translator, self.glossary, self.characters,
+                       target_language, self.style_notes, self.cancel, finish)
+        return translated
+
     def _translate_vn(self, entries, pending, source_language, target_language, progress) -> int:
         """The VN fine-tune reads the previous English lines, so lines are filled in story order."""
         translated = finished = 0
@@ -176,6 +201,24 @@ class TranslationService:
 
     def improve(self, flagged, source_language, target_language, progress=None, entries=None) -> tuple[int, int]:
         """Translate flagged lines again with a wider search; keep a new result only if it has fewer problems."""
+        if getattr(self.translator, "scene_mode", False) and entries is not None:
+            improved = finished = 0
+            positions = {id(entry): index for index, entry in enumerate(entries)}
+
+            def redo(index, new):
+                nonlocal improved, finished
+                entry = entries[index]
+                finished += 1
+                if new and entry.status != "edited":
+                    before = check(entry.source, entry.target, self.glossary, target_language)
+                    if len(check(entry.source, new, self.glossary, target_language)) < len(before):
+                        entry.target, entry.status, improved = new, "translated", improved + 1
+                if progress:
+                    progress(finished, len(flagged))
+
+            translate_chat(entries, sorted(positions[id(e)] for e in flagged), self.translator, self.glossary,
+                           self.characters, target_language, self.style_notes, self.cancel, redo)
+            return improved, finished
         if getattr(self.translator, "vn_format", False) and entries is not None:
             improved = finished = 0
             positions = {id(entry): index for index, entry in enumerate(entries)}
@@ -248,7 +291,9 @@ class TranslationService:
                 pending.append((index, entry))
 
         if getattr(self.translator, "line_based", False):
-            if getattr(self.translator, "vn_format", False):
+            if getattr(self.translator, "scene_mode", False):
+                run = self._translate_chat
+            elif getattr(self.translator, "vn_format", False):
                 run = self._translate_vn
             elif hasattr(self.translator, "translate_many"):
                 run = self._translate_batched

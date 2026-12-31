@@ -257,3 +257,21 @@ def test_autotune_refines_the_winner_and_rechecks_it():
     results = autotune.run(Model(), rows, check=rows)
     best = autotune.winner(results)
     assert best["recipe"]["pool"] == 16 and best["checked"]
+
+
+def test_chat_model_translates_a_scene_and_is_asked_again_for_skipped_lines():
+    class Chat:
+        line_based, scene_mode, calls = True, True, []
+
+        def chat(self, system, user, max_tokens):
+            self.calls.append((system, user))
+            if len(self.calls) == 1:
+                return "<think>x</think>\n1. [Sakuno] Morning."
+            return "1. Yes."
+
+    entries = [TranslationEntry.build("おはよう\\a\\6", "a", [0], "Dialogue · Speaker: 桜乃"),
+               TranslationEntry.build("はい", "a", [1], "Dialogue")]
+    service = TranslationService(Chat(), glossary={"桜乃": "Sakuno"}, characters={"桜乃": "female"})
+    assert service.translate_entries(entries, "JA", "EN-US")[0] == 2
+    assert [e.target for e in entries] == ["Morning.\\a\\6", "Yes."]
+    assert "Sakuno (female)" in Chat.calls[0][0] and "1. [Sakuno] おはよう\n2. はい" in Chat.calls[0][1]
