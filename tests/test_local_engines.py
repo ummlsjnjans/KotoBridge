@@ -13,6 +13,10 @@ from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
 from kotobridge.vntl import model_input
 from kotobridge.vndb import name_pairs, vn_id
+from kotobridge import auto
+from kotobridge.terms_match import mentions
+from kotobridge.vn_format import pick_glossary
+import requests
 from kotobridge.furigana import names_from_furigana, romaji
 from kotobridge.ai_review import review_entry
 from kotobridge import autotune
@@ -288,3 +292,21 @@ def test_full_names_are_read_from_furigana():
     ("https://vndb.org/v12345", "v12345"), ("vndb.org/v7/chars", "v7"), ("v99", "v99"), ("Kamiyu", None)])
 def test_vndb_link_or_id(text, expected):
     assert vn_id(text) == expected
+
+
+def test_one_kanji_name_needs_an_honorific():
+    assert mentions("百", "百ちゃんだ") and not mentions("百", "百回")
+    assert check("百回見た", "I saw it a hundred times.", {"百": "Momo"}) == []
+    assert pick_glossary("百回", None, {"百": "Momo"}) == {}
+    assert pick_glossary("はい", "百", {"百": "Momo"}) == {"百": "Momo"}
+
+
+def test_names_are_added_without_replacing_the_users_and_offline_is_fine(monkeypatch):
+    def offline(*_):
+        raise requests.ConnectionError()
+
+    monkeypatch.setattr(auto.vndb, "search", offline)
+    entry = TranslationEntry.build("\\a\\1水本\nみずもと\\0\\a\\1杏理\nあんり\\0だ", "a", [0], "Dialogue")
+    project = SimpleNamespace(entries=[entry], project_name="x", glossary={"杏理": "Annie"}, characters={})
+    assert auto.add_names(project) == 2
+    assert project.glossary["杏理"] == "Annie" and project.glossary["水本"] == "Mizumoto"

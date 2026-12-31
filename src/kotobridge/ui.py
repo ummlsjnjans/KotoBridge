@@ -25,6 +25,7 @@ from kotobridge.memory import TranslationMemory
 from kotobridge.quality import check
 from kotobridge import vndb
 from kotobridge.ai_review import review_all
+from kotobridge.auto import add_names, fix_bad_lines, tune_once
 from kotobridge.motion import KineticProgress
 from kotobridge.import_lines import fill, read_table
 from kotobridge.furigana import names_from_furigana
@@ -74,11 +75,13 @@ class WorkerSignals(QObject):
     finished = Signal(object)
     failed = Signal(str)
     progress = Signal(int, int)
+    note = Signal(str)
 
 
 class TranslationWorker(QRunnable):
-    def __init__(self, service: TranslationService, entries, source: str, target: str, fix=None, job=None):
+    def __init__(self, service: TranslationService, entries, source: str, target: str, fix=None, job=None, auto=None):
         super().__init__()
+        self.auto = auto
         self.job = job
         self.fix = fix
         self.service = service
@@ -97,10 +100,16 @@ class TranslationWorker(QRunnable):
                 self.signals.finished.emit(
                     self.service.improve(self.fix, self.source, self.target, progress, entries=self.entries))
                 return
+            if self.auto is not None:
+                tune_once(self.service.translator, self.auto, self.signals.note.emit, self.service.cancel)
+                self.service.cache_id = getattr(self.service.translator, "cache_id", "")
             result = self.service.translate_entries(
                 self.entries, self.source, self.target,
                 progress=lambda done, total: self.signals.progress.emit(done, total),
             )
+            if self.auto is not None and not self.service.cancel.is_set():
+                self.signals.note.emit("Second pass: retrying lines that look wrong…")
+                fix_bad_lines(self.service, self.entries, self.source, self.target, progress)
             self.signals.finished.emit(result)
         except Exception as exc:
             self.signals.failed.emit(str(exc))
@@ -2448,6 +2457,12 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Provider setup", str(exc))
             return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            if self.project.source_language.upper().startswith("JA") and add_names(self.project):
+                self._problem_cache.clear()
+        finally:
+            QApplication.restoreOverrideCursor()
         self._run = (self.project, self.project_file)
         self._last_paint = self._last_save = self._started = time.monotonic()
         self.translate_button.setEnabled(False)
@@ -2462,7 +2477,8 @@ class MainWindow(QMainWindow):
         )
         # Pass all rows so the translator can read neighboring dialogue as context;
         # already translated rows are skipped by the service.
-        worker = TranslationWorker(service, self.project.entries, source, target)
+        worker = TranslationWorker(service, self.project.entries, source, target, auto=local_settings())
+        worker.signals.note.connect(self._translation_note)
         worker.signals.progress.connect(self._translation_progress)
         worker.signals.finished.connect(self._translation_finished)
         worker.signals.failed.connect(self._translation_failed)
@@ -2470,6 +2486,10 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(True)
         self.progress.set_running(True)
         self.thread_pool.start(worker)
+
+    def _translation_note(self, message: str):
+        self.status.setText(message)
+        self._started = time.monotonic()  # the speed estimate starts after tuning
 
     def _translation_progress(self, done: int, total: int):
         self.progress.setValue(round(done * 100 / max(total, 1)))

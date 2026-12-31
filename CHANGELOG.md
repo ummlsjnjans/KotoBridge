@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 — One button
+
+- Translate now does it all: names from furigana (and VNDB when the project name matches exactly one game, which sends that title to vndb.org), a one-time Auto-Tune for VN models, translation, then a second try on lines that look wrong.
+- A one-kanji name such as 百 only counts before an honorific, so ordinary words are left alone.
+
 ## 0.13.0 — Names from furigana, VNDB links
 
 - Names > Find in script reads full names from the script's furigana and fills in the English.

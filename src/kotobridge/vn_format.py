@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from kotobridge.terms_match import mentions
+
 SPEAKER = re.compile(r'^\s*(?:\[([^\]]{1,30})\][:：]\s*|【([^】]{1,20})】\s*|([^「『\s:：]{1,12})(?=[「『]))(.*)$', re.S)
 BLOCK = 200  # lines per block: blocks are translated side by side, context is kept inside each
 
@@ -18,7 +20,7 @@ def format_src(japanese: str, speaker=None, context=None, glossary=None) -> str:
 
 def pick_glossary(japanese: str, speaker_ja: str | None, glossary: dict[str, str], limit: int = 8):
     haystack = japanese + " " + (speaker_ja or "")
-    hits = {k: v for k, v in glossary.items() if k in haystack}
+    hits = {k: v for k, v in glossary.items() if k == speaker_ja or mentions(k, haystack)}
     return dict(sorted(hits.items(), key=lambda kv: -len(kv[0]))[:limit])
 
 

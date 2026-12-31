@@ -9,6 +9,8 @@ import sys
 import threading
 from pathlib import Path
 
+from kotobridge.terms_match import mentions
+
 _lock = threading.Lock()
 _libraries: dict = {}
 _loaded: tuple | None = None  # (key, library, queue of contexts)
@@ -181,6 +183,7 @@ class VoxNexusTranslator:
         output = []
         for text in texts:
             for term, replacement in sorted((glossary or {}).items(), key=lambda item: -len(item[0])):
-                text = text.replace(term, replacement)
+                if mentions(term, text):
+                    text = text.replace(term, replacement)
             output.append(self._one(text, source_language, target_language))
         return output

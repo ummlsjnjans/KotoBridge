@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from kotobridge.segments import readable
+from kotobridge.terms_match import mentions
 from kotobridge.vn_format import entry_speaker
 from kotobridge.vn_scenes import previous_lines
 from kotobridge.vn_text import translate_line
@@ -18,11 +19,11 @@ def system_prompt(target: str, speakers, characters, glossary, text: str, notes:
              "Use context to get the subject and pronouns right. Keep every number; one output line per input line."]
     cast = []
     for japanese, sex in characters.items():
-        if japanese in text or japanese in speakers:
+        if japanese in speakers or mentions(japanese, text):
             cast.append(f"{japanese} = {glossary.get(japanese, japanese)} ({sex})")
     if cast:
         lines.append("Characters: " + "; ".join(cast))
-    terms = [f"{k}={v}" for k, v in glossary.items() if k in text and k not in characters]
+    terms = [f"{k}={v}" for k, v in glossary.items() if mentions(k, text) and k not in characters]
     if terms:
         lines.append("Always use: " + ", ".join(terms))
     if notes.strip():
