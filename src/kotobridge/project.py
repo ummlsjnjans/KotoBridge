@@ -27,6 +27,7 @@ class Project:
         project_name: str | None = None,
         source_language: str = "JA",
         target_language: str = "EN-US",
+        characters: dict[str, str] | None = None,
     ):
         self.game_folder = game_folder.resolve()
         self.engine_id = engine_id
@@ -35,6 +36,7 @@ class Project:
         self.source_file = source_file.resolve() if source_file else None
         self.glossary = dict(glossary or {})
         self.style_notes = style_notes
+        self.characters = dict(characters or {})  # Japanese name -> female / male
         default_name = self.source_file.stem if self.source_file else self.game_folder.name
         self.project_name = (project_name or default_name or "Translation project").strip()
         self.source_language = source_language or "JA"
@@ -102,6 +104,7 @@ class Project:
             "source_file": str(self.source_file) if self.source_file else None,
             "glossary": dict(self.glossary),
             "style_notes": self.style_notes,
+            "characters": dict(self.characters),
             "entries": [dict(vars(entry)) for entry in self.entries],
         }
 
@@ -128,6 +131,7 @@ class Project:
             payload.get("project_name"),
             payload.get("source_language", "JA"),
             payload.get("target_language", "EN-US"),
+            characters=payload.get("characters", {}),
         )
 
 

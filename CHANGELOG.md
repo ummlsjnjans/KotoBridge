@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0 — Scene translation with chat models
+
+- GGUF chat models (prompt format Automatic) and Ollama / LM Studio models translate about 20 lines per request, with the cast's genders, glossary and previous lines. Skipped lines are asked again.
+- Names > Import from VNDB also stores each character's gender.
+
 ## 0.11.0 — Calmer window, deeper Auto-Tune
 
 - Auto-Tune refines its first winner (candidate voting, length and repeat penalties) and re-checks the top three on other lines.

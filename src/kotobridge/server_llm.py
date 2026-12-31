@@ -11,6 +11,7 @@ class ServerTranslator:
     skip_bad_lines = True
     line_based = True
     uses_context = True
+    scene_mode = True
 
     def __init__(self, url: str, model: str):
         if not model.strip():
@@ -31,6 +32,12 @@ class ServerTranslator:
         if not text:
             raise ValueError("The model returned nothing.")
         return text
+
+    def chat(self, system: str, user: str, max_tokens: int) -> str:
+        try:
+            return self._ask(system, user)
+        except ValueError:
+            return ""
 
     def translate_with_context(self, texts, contexts, source_language, target_language, glossary=None, style_notes=""):
         output = []

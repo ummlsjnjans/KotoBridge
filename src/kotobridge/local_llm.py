@@ -52,6 +52,20 @@ class GGUFTranslator:
             version = ""
         return f"gguf:{self.path}:{version}:{self.style}:{self.temperature}"
 
+    @property
+    def scene_mode(self) -> bool:
+        """Instruction-tuned models (they ship a chat template) translate whole scenes."""
+        return self.style == "auto" and bool(self.load().metadata.get("tokenizer.chat_template"))
+
+    def chat(self, system: str, user: str, max_tokens: int) -> str:
+        llm = self.load()
+        with _lock:  # one user message: some chat templates reject a system role
+            result = llm.create_chat_completion(
+                messages=[{"role": "user", "content": f"{system}\n\n{user}"}],
+                temperature=self.temperature, max_tokens=min(1536, max(128, max_tokens)))
+        self.tokens += result.get("usage", {}).get("completion_tokens", 0)
+        return result["choices"][0]["message"]["content"] or ""
+
     def load(self):
         return load_model(self.path, self.n_ctx, self.gpu_layers)
 

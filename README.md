@@ -6,7 +6,7 @@ KotoBridge has its own application, translation workflow, project format, engine
 
 KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 
-> Development build 0.11.0. Engine-format detection is not a promise that every game edition is compatible: packed, encrypted, modified, or unusual titles may need format-specific validation.
+> Development build 0.12.0. Engine-format detection is not a promise that every game edition is compatible: packed, encrypted, modified, or unusual titles may need format-specific validation.
 
 ## What it does
 
@@ -32,6 +32,8 @@ KotoBridge edits game files and scripts. It is not an on-screen OCR translator.
 The engine is picked from the file header. A broken conversion is reported with the reason.
 
 The Windows build uses a GPU through Vulkan when there is one (set GPU layers to 0 to force the CPU).
+
+Instruction-tuned models translate whole scenes; give them character genders through Names > Import from VNDB.
 
 VoxNexus-MT is a sentence-level translator: it ignores style notes, does not read context, and glossary names are substituted into the source line. Get `VoxNexus-MT-0.6B-Q4_0.gguf` from Hugging Face (`voxnexusai/VoxNexus-MT-0.6B-GGUF`; accept its licence there first). The weights have their own licence, the VoxNexus MT Community License, and are not bundled.
 

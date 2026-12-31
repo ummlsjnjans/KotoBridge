@@ -2165,7 +2165,8 @@ class MainWindow(QMainWindow):
                 label, ok = QInputDialog.getItem(dialog, "VNDB", "Which game?", labels, 0, False)
                 if not ok:
                     return
-                pairs = vndb.characters(found[labels.index(label)][0])
+                pairs, sexes = vndb.characters(found[labels.index(label)][0])
+                self.project.characters.update(sexes)
             except (requests.RequestException, KeyError, ValueError) as exc:
                 QMessageBox.warning(dialog, "VNDB", f"Could not get the names: {exc}")
                 return
@@ -2179,7 +2180,7 @@ class MainWindow(QMainWindow):
                     table.setItem(row, 0, QTableWidgetItem(japanese))
                     table.setItem(row, 1, QTableWidgetItem(""))
                 table.item(row, 1).setText(english)
-            note.setText(f"{len(pairs):,} names from VNDB. Check them, then press Use these names.")
+            note.setText(f"{len(pairs):,} names ({len(sexes):,} with gender) from VNDB. Check them, then press Use these names.")
 
         vndb_button = QPushButton("Import from VNDB")
         vndb_button.clicked.connect(import_vndb)
@@ -2299,7 +2300,7 @@ class MainWindow(QMainWindow):
         if not ok or not wanted:
             return
         reviewer = ServerTranslator(local_settings().value("server/url", DEFAULT_URL), model)
-        service = TranslationService(reviewer, glossary=self.project.glossary)
+        service = TranslationService(reviewer, glossary=self.project.glossary, characters=self.project.characters)
         glossary = dict(self.project.glossary)
         self._run = (self.project, self.project_file)
         self._last_paint = self._last_save = self._started = time.monotonic()
@@ -2338,7 +2339,7 @@ class MainWindow(QMainWindow):
         if not hasattr(translator, "translate_many"):
             self.status.setText(f"{len(flagged):,} lines to check. Automatic retry needs a model.bin model.")
             return
-        service = TranslationService(translator, glossary=self.project.glossary)
+        service = TranslationService(translator, glossary=self.project.glossary, characters=self.project.characters)
         self._run = (self.project, self.project_file)
         self._last_paint = self._last_save = self._started = time.monotonic()
         self.translate_button.setEnabled(False)
@@ -2454,7 +2455,7 @@ class MainWindow(QMainWindow):
         service = TranslationService(
             translator, memory,
             glossary=self.project.glossary,
-            style_notes=self.project.style_notes,
+            style_notes=self.project.style_notes, characters=self.project.characters,
         )
         # Pass all rows so the translator can read neighboring dialogue as context;
         # already translated rows are skipped by the service.
