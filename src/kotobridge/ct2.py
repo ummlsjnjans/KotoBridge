@@ -8,6 +8,7 @@ from pathlib import Path
 
 from kotobridge.local_llm import chrf
 from kotobridge.autotune import reshape
+from kotobridge.terms_match import mentions
 from kotobridge.voxnexus import language_code, parallel_workers
 
 LANGUAGE_TAGS = {
@@ -132,7 +133,8 @@ class CT2Translator:
         batch = []
         for text in texts:
             for term, replacement in terms:
-                text = text.replace(term, replacement)
+                if mentions(term, text):
+                    text = text.replace(term, replacement)
             batch.append(self._tokens(text, source_language, target_language))
         if not batch:
             return []
@@ -187,7 +189,7 @@ class CT2Translator:
         if not self.vn_format:
             return candidates[0]
         japanese = text.rsplit("JA:", 1)[-1]
-        wanted = [english.lower() for term, english in glossary.items() if term in japanese]
+        wanted = [english.lower() for term, english in glossary.items() if mentions(term, japanese)]
 
         def hits(candidate):
             return sum(name in candidate.lower() for name in wanted)
@@ -213,6 +215,7 @@ class CT2Translator:
         output = []
         for text in texts:
             for term, replacement in sorted((glossary or {}).items(), key=lambda item: -len(item[0])):
-                text = text.replace(term, replacement)
+                if mentions(term, text):
+                    text = text.replace(term, replacement)
             output.append(self._one(text, source_language, target_language))
         return output

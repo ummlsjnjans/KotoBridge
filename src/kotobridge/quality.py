@@ -6,6 +6,7 @@ import unicodedata
 
 from kotobridge.placeholders import PROTECTED_RE
 from kotobridge.segments import readable, strip_ruby
+from kotobridge.terms_match import mentions
 
 _JAPANESE = re.compile(r"[\u3041-\u30fa\u4e00-\u9fff]")
 _LOOP = re.compile(r"\b(\w+(?:\s+\w+){0,3}?)(?:\W+\1\b){3,}", re.IGNORECASE)
@@ -59,6 +60,6 @@ def check(source: str, target: str, glossary: dict[str, str] | None = None, targ
     if plain_source.rstrip(" 」』)\"").endswith("?") and "?" not in plain_target:
         problems.append("question lost")
     for term, replacement in (glossary or {}).items():
-        if term in source and replacement.casefold() not in target.casefold():
+        if mentions(term, source) and replacement.casefold() not in target.casefold():
             problems.append(f"name/term missing: {replacement}")
     return problems
