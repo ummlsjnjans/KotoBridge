@@ -1,6 +1,8 @@
 """Any chat model through an OpenAI-style server on this PC (Ollama, LM Studio, llama-server)."""
 from __future__ import annotations
 
+import time
+
 import requests
 
 DEFAULT_URL = "http://localhost:11434/v1"  # Ollama
@@ -13,17 +15,24 @@ class ServerTranslator:
     uses_context = True
     scene_mode = True
 
-    def __init__(self, url: str, model: str):
+    def __init__(self, url: str, model: str, key: str = ""):
         if not model.strip():
             raise ValueError("Type the model name, for example the one shown by 'ollama list'.")
         self.url, self.model = url.rstrip("/") or DEFAULT_URL, model.strip()
         self.cache_id = f"server:{self.url}:{self.model}"
+        if key and not self.url.startswith("https://") and "//localhost" not in self.url and "//127.0.0.1" not in self.url:
+            raise ValueError("An API key is only sent over https.")
+        self.headers = {"Authorization": f"Bearer {key}"} if key else {}
 
     def _ask(self, system: str, user: str) -> str:
         try:
-            reply = requests.post(f"{self.url}/chat/completions", timeout=300, json={
-                "model": self.model, "temperature": 0.2,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+            for wait in (5, 15, 45, None):
+                reply = requests.post(f"{self.url}/chat/completions", timeout=300, headers=self.headers, json={
+                    "model": self.model, "temperature": 0.2,
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+                if reply.status_code not in (429, 500, 502, 503) or wait is None:
+                    break
+                time.sleep(wait)  # free tiers limit requests per minute
             reply.raise_for_status()
             text = reply.json()["choices"][0]["message"]["content"]
         except (requests.RequestException, KeyError, IndexError, ValueError) as exc:

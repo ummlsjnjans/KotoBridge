@@ -44,7 +44,7 @@ from kotobridge.archive_core import inspect_archive as inspect_native_archive
 from kotobridge.archive_core import extract_selected as extract_native_entries
 from kotobridge.patch_installer import apply_game_patch_zip as apply_installable_patch
 from kotobridge.providers import DeepLTranslator
-from kotobridge.local_ui import LocalModelDialog, make_translator, settings as local_settings
+from kotobridge.local_ui import LocalModelDialog, api_key, make_translator, settings as local_settings
 from kotobridge.translation import TranslationService
 
 APP_DIR = Path.home() / ".kotobridge"
@@ -2311,7 +2311,7 @@ class MainWindow(QMainWindow):
         wanted = flagged if choice == which[0] else drafts
         if not ok or not wanted:
             return
-        reviewer = ServerTranslator(local_settings().value("server/url", DEFAULT_URL), model)
+        reviewer = ServerTranslator(local_settings().value("server/url", DEFAULT_URL), model, api_key())
         service = TranslationService(reviewer, glossary=self.project.glossary, characters=self.project.characters)
         glossary = dict(self.project.glossary)
         self._run = (self.project, self.project_file)
