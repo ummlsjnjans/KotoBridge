@@ -6,7 +6,6 @@ import json
 import threading
 import time
 
-import keyring
 import requests
 from pathlib import Path
 
@@ -32,8 +31,10 @@ def settings() -> QSettings:
 
 def api_key() -> str:
     try:
+        import keyring
+
         return keyring.get_password("KotoBridge", "server") or ""
-    except keyring.errors.KeyringError:
+    except Exception:  # no credential store: same as no key
         return ""
 
 
@@ -203,12 +204,15 @@ class LocalModelDialog(QDialog):
         s.setValue("ct2/speed", self.speed.currentData())
         s.setValue("server/reviewer", self.reviewer_model.text().strip())
         try:
+            import keyring
+
             if self.key.text().strip():
                 keyring.set_password("KotoBridge", "server", self.key.text().strip())
             elif api_key():
                 keyring.delete_password("KotoBridge", "server")
-        except keyring.errors.KeyringError as exc:
-            QMessageBox.warning(self, "API key", f"Windows could not store the key: {exc}")
+        except Exception as exc:
+            if self.key.text().strip():
+                QMessageBox.warning(self, "API key", f"Windows could not store the key: {exc}")
 
     def test(self):
         self.prefixes = []
