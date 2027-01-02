@@ -13,7 +13,7 @@ from kotobridge.translation import TranslationService
 from kotobridge.vn_text import translate_line
 from kotobridge.vntl import model_input
 from kotobridge.vndb import name_pairs, vn_id
-from kotobridge import auto
+from kotobridge import auto, server_llm
 from kotobridge.terms_match import mentions
 from kotobridge.vn_format import pick_glossary
 import requests
@@ -310,3 +310,20 @@ def test_names_are_added_without_replacing_the_users_and_offline_is_fine(monkeyp
     project = SimpleNamespace(entries=[entry], project_name="x", glossary={"杏理": "Annie"}, characters={})
     assert auto.add_names(project) == 2
     assert project.glossary["杏理"] == "Annie" and project.glossary["水本"] == "Mizumoto"
+
+
+def test_api_key_is_sent_and_rate_limits_are_retried(monkeypatch):
+    seen, waits = [], []
+
+    def post(url, timeout, headers, json):
+        seen.append(headers)
+        status = 429 if len(seen) == 1 else 200
+        return SimpleNamespace(status_code=status, raise_for_status=lambda: None,
+                               json=lambda: {"choices": [{"message": {"content": "Hi"}}]})
+
+    monkeypatch.setattr(server_llm.requests, "post", post)
+    monkeypatch.setattr(server_llm.time, "sleep", waits.append)
+    assert server_llm.ServerTranslator("https://x/v1", "m", "k")._ask("s", "u") == "Hi"
+    assert seen == [{"Authorization": "Bearer k"}] * 2 and waits == [5]
+    with pytest.raises(ValueError):
+        server_llm.ServerTranslator("http://example.com/v1", "m", "k")

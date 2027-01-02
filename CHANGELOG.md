@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0 — Online chat models
+
+- API key field (stored in Windows Credential Manager) for any OpenAI-style service, with retry when rate limited. Game text is sent to the service you choose.
+
 ## 0.14.0 — One button
 
 - Translate now does it all: names from furigana (and VNDB when the project name matches exactly one game, which sends that title to vndb.org), a one-time Auto-Tune for VN models, translation, then a second try on lines that look wrong.

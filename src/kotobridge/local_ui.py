@@ -29,10 +29,19 @@ def settings() -> QSettings:
     return QSettings("KotoBridge", "KotoBridge")
 
 
+def api_key() -> str:
+    try:
+        import keyring
+
+        return keyring.get_password("KotoBridge", "server") or ""
+    except Exception:  # no credential store: same as no key
+        return ""
+
+
 def make_translator():
     s = settings()
     if s.value("server/model", ""):
-        return ServerTranslator(s.value("server/url", DEFAULT_URL), s.value("server/model", ""))
+        return ServerTranslator(s.value("server/url", DEFAULT_URL), s.value("server/model", ""), api_key())
     path, gpu = s.value("gguf/path", ""), s.value("gguf/gpu", -1, int)
     if not path:
         raise ValueError("Choose a model first (Local model button).")
@@ -138,11 +147,15 @@ class LocalModelDialog(QDialog):
         self.server_url = QLineEdit(s.value("server/url", DEFAULT_URL))
         self.server_model = QLineEdit(s.value("server/model", ""))
         self.server_model.setPlaceholderText("Leave empty to use the model file above. Example: qwen3:8b")
-        form.addRow("Ollama / LM Studio model", self.server_model)
+        form.addRow("Chat model (Ollama or online)", self.server_model)
         self.reviewer_model = QLineEdit(s.value("server/reviewer", ""))
         self.reviewer_model.setPlaceholderText("Optional second pass (More > AI review). Example: qwen3:8b")
         form.addRow("AI reviewer model", self.reviewer_model)
         form.addRow("Server address", self.server_url)
+        self.key = QLineEdit(api_key())
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText("Only for online services such as DeepSeek or Gemini; leave empty for Ollama")
+        form.addRow("API key", self.key)
         self.path.textChanged.connect(self.show_relevant)
         self.show_relevant()
         self.line = QLineEdit()
@@ -190,6 +203,16 @@ class LocalModelDialog(QDialog):
         s.setValue("server/url", self.server_url.text().strip())
         s.setValue("ct2/speed", self.speed.currentData())
         s.setValue("server/reviewer", self.reviewer_model.text().strip())
+        try:
+            import keyring
+
+            if self.key.text().strip():
+                keyring.set_password("KotoBridge", "server", self.key.text().strip())
+            elif api_key():
+                keyring.delete_password("KotoBridge", "server")
+        except Exception as exc:
+            if self.key.text().strip():
+                QMessageBox.warning(self, "API key", f"Windows could not store the key: {exc}")
 
     def test(self):
         self.prefixes = []
